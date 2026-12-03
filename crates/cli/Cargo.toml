@@ -1,0 +1,27 @@
+[package]
+name = "ghostpane-cli"
+description = "ghostpane binary; also the CEF subprocess entry point"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "ghostpane"
+path = "src/main.rs"
+
+# The macOS bundler copies this same binary into the helper apps.
+[package.metadata.cef.bundle]
+helper_name = "ghostpane"
+
+[dependencies]
+cef = { workspace = true, features = ["sandbox"] }
+winit.workspace = true
+wgpu.workspace = true
+pollster.workspace = true
+png.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-foundation.workspace = true
+objc2-app-kit.workspace = true

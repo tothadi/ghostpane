@@ -3,7 +3,9 @@
 ghostpane: an agent-first web browser in Rust, Chromium embedded via CEF, headless by default with a live view and
 user takeover on demand. **Read [README.md](README.md) first**: goals, architecture, roadmap.
 
-Status (2026-12-03): nothing implemented; next is M0 (spike + benchmark).
+Status (2026-12-03): M0 spike runs on macOS arm64 (`crates/cli`: headless OSR, show/hide without relaunch, trusted
+click/type, JSON capture; window view checked by eye; smoke test in `bench/local/`). Next: the benchmark. Known gap: on
+`show` the window doesn't activate itself and opens behind other apps.
 
 ## Working with developers
 
@@ -39,25 +41,62 @@ Status (2026-12-03): nothing implemented; next is M0 (spike + benchmark).
 
 ## Engine notes and gotchas
 
-* CEF via the `cef` crate (tauri-apps/cef-rs, 158.x on 2026-11-27); it downloads the CEF binary distribution at build
-  time. Pin the version; CEF follows Chrome stable about every four weeks, so bumps are routine.
+* CEF via the `cef` crate (tauri-apps/cef-rs), pinned to `=158.0.0` (CEF 158.0.6, Chromium 158.0.8127.89).
+  `.cargo/config.toml` points `CEF_PATH` at `vendor/cef` (gitignored, exported CEF distribution) so the build doesn't
+  download it; bump the crate and `vendor/cef` together. CEF follows Chrome stable about every four weeks.
+* cef-rs installs **every** callback of a handler you implement; methods you don't override return the Rust zero
+  value, which can differ from CEF's C++ default. Example: `on_before_resource_load` defaults to `RV_CANCEL`, so a
+  `ResourceRequestHandler` without that override aborts every request (`ERR_ABORTED`). Check the zero default of each
+  method on a handler you add.
 * Network capture: CEF resource request handler + response filter, not the DevTools Network domain.
+  `ResponseFilter::filter` returns `DONE` when no output is pending and `NEED_MORE_DATA` when it is; CEF also calls it
+  with empty input between chunks, so an empty call does not mean end of body. Finalize a capture only in
+  `on_resource_load_complete`, otherwise bodies come out truncated (0 bytes or 64 KB).
 * macOS needs an `.app` bundle with `Chromium Embedded Framework.framework` and helper apps (`ghostpane Helper.app`,
   `… Helper (GPU)`, `(Renderer)`, `(Plugin)`, `(Alerts)`); the same binary is the subprocess entry point on every OS.
-* Fingerprint differences from Chrome to verify in M0 before fixing anything: `navigator.userAgentData` brands (must
-  say "Google Chrome"), UA version/platform, proprietary codecs (prebuilt CEF lacks H.264/AAC; a custom build means
-  hours, ~100 GB disk and patent licensing, so only if the benchmark proves it matters), `window.chrome` shape,
-  plugins/PDF viewer, permissions answers, fonts, WebGL renderer (SwiftShader without GPU is a strong bot signal).
+* Fingerprint: measure against installed Chrome with `bench/fingerprint/` before and after any change. Fixed: window
+  geometry, screen, languages, frame rate. Still open (2026-12-03): client-hint brands say only "Chromium" (Chrome
+  adds "Google Chrome"); no H.264/AAC/HEVC and no Widevine (prebuilt CEF; a custom build means hours, ~100 GB disk
+  and patent licensing, so only if the benchmark proves it matters; claim the Chrome brand only together with the
+  codecs, a "Chrome" without H.264 is worse than an honest Chromium); `enumerateDevices` lists every device before
+  any permission (Chrome shows one per kind); no HDR/P3 media queries. WebGL runs on the real GPU (SwiftShader
+  without GPU would be a strong bot signal).
+* OSR geometry: without `root_screen_rect` CEF reports `outerWidth/Height` equal to the viewport at (0,0), a classic
+  headless signal. `display.rs` reports the real main screen and a virtual Chrome window around the viewport (87 px
+  toolbar). `CefScreenInfo` has no color space, so report depth 24: Chrome pairs depth 30 only with HDR.
+* Locale: CEF defaults to en-US; `Settings.locale` and `accept_language_list` come from the macOS language list,
+  expanded like Chrome (`hu-HU, en-US` → `hu-HU,hu,en-US,en`). `windowless_frame_rate` is 60 (CEF's software OSR
+  maximum; the default 30 shows up in `requestAnimationFrame` timing).
+* Software OSR (`on_paint`, BGRA buffer) is used for now: frames don't depend on a window or GPU device. Page WebGL
+  still runs on the real GPU (ANGLE Metal on the Mac). OSR's default background is transparent (alpha 0), so
+  `BrowserSettings.background_color` is set to opaque white like Chrome; PNG viewers hide this bug, the window doesn't.
 * Linux servers: unverified whether CEF OSR runs without a display server or needs Xvfb (M0 question).
+
+## Building and running (macOS)
+
+```sh
+source ~/.cargo/env
+export PATH="$PWD/.tools/bin:$PATH"     # cmake + ninja (project venv) for the CEF wrapper build
+cargo run -p ghostpane-macos-bundle     # builds ghostpane and target/bundle/ghostpane.app
+target/bundle/ghostpane.app/Contents/MacOS/ghostpane [--show] URL < commands.txt
+```
+
+The binary only runs from the bundle (it loads the framework relative to itself). Commands come one per line on stdin
+(`ghostpane --help`); results and events go to stdout as `ok …`, `err …`, `event …` lines. `GHOSTPANE_CEF_LOG=1`
+enables Chromium logging to stderr. Verify page rendering with `shot PATH`; to check the window itself, capture only
+that window (`screencapture -l <window id>`), never the whole screen (the developer's other apps are on it).
 
 ## Testing
 
+* `bench/local/` is a local smoke test (no network beyond 127.0.0.1); run it after engine changes.
+* `bench/fingerprint/` compares ghostpane's fingerprint with installed Chrome (local only); run it after changes
+  that touch what the page can observe.
 * Hit real sites sparingly (a handful of requests, no loops), especially protected ones: getting rate limited or
   flagged spoils the benchmark.
 * Benchmark baseline is the installed Google Chrome; results go into `bench/README.md` as a table.
 * Never use anyone's personal browser profile; ghostpane profiles live under `profiles/` (gitignored).
 
-## Layout (planned)
+## Layout (planned; the spike lives in `crates/cli` until M1 splits it)
 
 ```
 crates/engine/     CEF integration: app, browser hosts, OSR, input, request/response handlers, devtools calls
@@ -66,7 +105,7 @@ crates/ui/         native window: page view, overlay, panels (winit, wgpu, egui)
 crates/viewer/     remote live view (axum + WebSocket) and its small web UI
 crates/mcp/        MCP server (stdio + HTTP, `rmcp`)
 crates/cli/        `ghostpane` binary (also the CEF subprocess entry point)
-packaging/         per-OS bundling scripts
+packaging/         per-OS bundling (`macos-bundle`: .app with CEF framework and helpers)
 bench/             bot-protection / SPA benchmark: site list, runner, results
 examples/          e.g. sofascore player stats for one match
 ```

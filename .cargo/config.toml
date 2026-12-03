@@ -1,0 +1,3 @@
+[env]
+# Use the CEF binary distribution exported into vendor/cef instead of downloading it during the build.
+CEF_PATH = { value = "vendor/cef", relative = true }

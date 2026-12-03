@@ -6,8 +6,9 @@ It doesn't remote-control an installed Chrome. It's its own application, written
 what the agent is doing, you open a pane and watch live: which pages it opens, where it clicks, what it types and why.
 You can take over at any moment and hand control back.
 
-> **Status: concept.** Nothing is implemented yet. This README describes what ghostpane is meant to become. The first
-> milestone is a technical spike and a benchmark (see [Roadmap](#roadmap)).
+> **Status: early spike.** A minimal macOS prototype loads pages off-screen, clicks and types through host events,
+> captures JSON responses and opens or closes its window without restarting. Everything else in this README describes
+> what ghostpane is meant to become (see [Roadmap](#roadmap)).
 
 ## Why
 
@@ -137,7 +138,9 @@ ghostpane mcp
 
 ## Building
 
-Not buildable yet. The plan:
+Today only the M0 spike builds, on macOS (Apple Silicon): `cargo run -p ghostpane-macos-bundle` produces
+`target/bundle/ghostpane.app`. It needs `cmake` and `ninja` on the `PATH`; the CEF 158 binary distribution is taken
+from `vendor/cef`, or downloaded there on the first build. The plan:
 
 - A stable Rust toolchain via `rustup`; the CEF binary distribution is downloaded at build time by the
   [`cef`](https://crates.io/crates/cef) crate.
