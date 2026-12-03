@@ -58,8 +58,12 @@ click/type, JSON capture; window view checked by eye; smoke test in `bench/local
   geometry, screen, languages, frame rate. Still open (2026-12-03): client-hint brands say only "Chromium" (Chrome
   adds "Google Chrome"); no H.264/AAC/HEVC and no Widevine (prebuilt CEF; a custom build means hours, ~100 GB disk
   and patent licensing, so only if the benchmark proves it matters; claim the Chrome brand only together with the
-  codecs, a "Chrome" without H.264 is worse than an honest Chromium); `enumerateDevices` lists every device before
-  any permission (Chrome shows one per kind); no HDR/P3 media queries. WebGL runs on the real GPU (SwiftShader
+  codecs, a "Chrome" without H.264 is worse than an honest Chromium); no HDR/P3 media queries.
+* Media permissions: CEF's `CheckMediaAccessPermission` always answers "allowed" (libcef `media_access_query.cc`),
+  so `enumerateDevices` would expose every camera, microphone and speaker. The `use-fake-ui-for-media-stream=deny`
+  switch makes Chromium answer "not allowed": devices are hidden like in Chrome, but camera and microphone then read
+  `denied` and `getUserMedia` fails at once (a user who blocked capture). Only a CEF patch gives `prompt` plus hidden
+  devices; do that if we move to a custom build. WebGL runs on the real GPU (SwiftShader
   without GPU would be a strong bot signal).
 * OSR geometry: without `root_screen_rect` CEF reports `outerWidth/Height` equal to the viewport at (0,0), a classic
   headless signal. `display.rs` reports the real main screen and a virtual Chrome window around the viewport (87 px

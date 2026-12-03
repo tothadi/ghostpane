@@ -215,6 +215,15 @@ wrap_app! {
             cl.append_switch(Some(&"hide-crash-restore-bubble".into()));
             // Spike only: avoids the macOS keychain prompt; cookies are encrypted with a fixed key.
             cl.append_switch(Some(&"use-mock-keychain".into()));
+            // CEF answers every media permission check with "allowed" (libcef media_access_query.cc,
+            // CheckMediaAccessPermission), so enumerateDevices would list every camera, microphone
+            // and speaker before any permission, unlike Chrome. This content switch makes the check
+            // answer "not allowed" instead; getUserMedia is then denied at once, as for a user who
+            // blocked capture. Replace with a CEF patch if we move to a custom build.
+            cl.append_switch_with_value(
+                Some(&"use-fake-ui-for-media-stream".into()),
+                Some(&"deny".into()),
+            );
             if std::env::var_os("GHOSTPANE_CEF_LOG").is_some() {
                 cl.append_switch_with_value(Some(&"enable-logging".into()), Some(&"stderr".into()));
             }
