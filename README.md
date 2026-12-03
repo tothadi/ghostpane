@@ -74,17 +74,27 @@ Two conclusions shaped ghostpane:
 
 ## How it works
 
-```
-                    ┌──────────────────────── ghostpane (Rust, browser process) ────────────────────────┐
- agent ──MCP──────► │ agent API ─► session/tab manager ─► CEF browser host (off-screen rendering)       │
- (stdio / HTTP)     │                 │   input: host mouse and keyboard events (trusted)               │
-                    │                 │   paint: frames ─► window view / remote viewer / recording      │
-                    │                 │   network: request/response handlers ─► network store          │
-                    │                 │   page: in-process DevTools calls + isolated script ─► snapshot │
-                    │  window (winit + wgpu): page texture + overlay + egui panels (timeline, tabs)     │
-                    │  remote viewer (axum, WebSocket frames) ◄── user's browser                        │
-                    └───────────────────────────────────────────────────────────────────────────────────┘
-                       CEF subprocesses: renderer, GPU, network, utility
+```mermaid
+flowchart LR
+    agent["Agent<br>MCP over stdio or HTTP"]
+    user["User's browser"]
+
+    subgraph gp["ghostpane: Rust, browser process"]
+        api["Agent API"] --> sessions["Sessions and tabs"] --> host["CEF browser host<br>off-screen rendering"]
+        sessions -- "agent actions" --> input["Input<br>host mouse and keyboard events"]
+        input -- trusted events --> host
+        host -- frames --> window["Window<br>winit + wgpu: page, overlay, panels"]
+        host -- frames --> viewer["Remote viewer<br>axum, WebSocket"]
+        host -- frames --> recording["Recording"]
+        host -- "request and response handlers" --> netstore["Network store"]
+        host -- "in-process DevTools calls,<br>isolated-world script" --> snapshot["Snapshot with references"]
+        window -. takeover .-> input
+        viewer -. takeover .-> input
+    end
+
+    agent --> api
+    viewer <--> user
+    host --- cef["CEF subprocesses<br>renderer, GPU, network, utility"]
 ```
 
 **Rendering.** Every page renders off-screen, always. Headless means no window is created; *show* opens a native
