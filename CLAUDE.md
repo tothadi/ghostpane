@@ -5,18 +5,18 @@ user takeover on demand. **Read [README.md](README.md) first**: goals, architect
 
 Status (2026-12-03): nothing implemented; next is M0 (spike + benchmark).
 
-## Working with the user
+## Working with developers
 
-* The user often writes in Hungarian; reply in the language of the message. Everything in the repo (code, comments,
-  docs, commit messages) is English.
-* Answer questions first; don't start larger changes until the user agrees.
-* Commit or push only when asked. Ask before committing.
+* Reply in the language the developer writes in. Everything in the repo (code, comments, docs, commit messages) is
+  English.
+* Answer questions first; don't start larger changes until the developer agrees.
+* Commit or push only when asked.
 * No hacks: fix the cause. A site-specific workaround goes into a named, documented site profile, never into the core.
 * Install toolchains and large downloads (Rust targets, CEF distributions, custom CEF builds) inside the project or a
   scratch directory, never system-wide (`rustup` itself excepted).
 * Keep README.md (product, architecture, roadmap) and this file (rules, constraints, gotchas) apart: when a design
-  decision changes, update the README; add here only what you need to work correctly.
-* Machine-specific notes (homelab deployment, hosts) belong in `CLAUDE.local.md` (gitignored).
+  decision changes, update the README; add here only what an agent needs to work correctly.
+* Personal and machine-specific notes belong in `CLAUDE.local.md` (gitignored).
 
 ## Design constraints (non-negotiable)
 
@@ -51,7 +51,7 @@ Status (2026-12-03): nothing implemented; next is M0 (spike + benchmark).
 * Hit real sites sparingly (a handful of requests, no loops), especially protected ones: getting rate limited or
   flagged spoils the benchmark.
 * Benchmark baseline is the installed Google Chrome; results go into `bench/README.md` as a table.
-* Never use a real user's browser profile; ghostpane profiles live under `profiles/` (gitignored).
+* Never use anyone's personal browser profile; ghostpane profiles live under `profiles/` (gitignored).
 
 ## Layout (planned)
 
@@ -67,4 +67,4 @@ bench/             bot-protection / SPA benchmark: site list, runner, results
 examples/          e.g. sofascore player stats for one match
 ```
 
-Rust stable, edition 2024, Cargo workspace. `rustup` is not installed on the Mac yet.
+Rust stable, edition 2024, Cargo workspace.
