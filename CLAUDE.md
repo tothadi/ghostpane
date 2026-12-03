@@ -11,9 +11,10 @@ Status (2026-12-03): nothing implemented; next is M0 (spike + benchmark).
   English.
 * Answer questions first; don't start larger changes until the developer agrees.
 * Commit or push only when asked.
-* Branches: `development` is the default and integration branch; start work from it (feature branches open PRs into
-  `development`). `main` changes only through a PR from `development`; never commit or push to `main` directly. The
-  `PR source branch` workflow fails any other PR into `main`.
+* Branches: `development` is the default and integration branch, `main` is the release branch; both are protected
+  (no direct pushes, no force-pushes). Work happens on a branch off `development` named `feature/`, `fix/`, `hotfix/`,
+  `chore/`, `docs/`, `refactor/`, `test/` or `ci/` + a short kebab-case name, and reaches `development` through a PR.
+  `main` changes only through a PR from `development`. The `PR source branch` workflow enforces both.
 * No hacks: fix the cause. A site-specific workaround goes into a named, documented site profile, never into the core.
 * Install toolchains and large downloads (Rust targets, CEF distributions, custom CEF builds) inside the project or a
   scratch directory, never system-wide (`rustup` itself excepted).
