@@ -56,15 +56,18 @@ click/type, JSON capture; window view checked by eye; smoke test in `bench/local
   `… Helper (GPU)`, `(Renderer)`, `(Plugin)`, `(Alerts)`); the same binary is the subprocess entry point on every OS.
 * Fingerprint: measure against installed Chrome with `bench/fingerprint/` before and after any change. Fixed: window
   geometry, screen, languages, frame rate. Still open (2026-12-03): client-hint brands say only "Chromium" (Chrome
-  adds "Google Chrome"); no H.264/AAC/HEVC and no Widevine (prebuilt CEF; a custom build means hours, ~100 GB disk
-  and patent licensing, so only if the benchmark proves it matters; claim the Chrome brand only together with the
-  codecs, a "Chrome" without H.264 is worse than an honest Chromium); no HDR/P3 media queries.
+  adds "Google Chrome"); no H.264/AAC/HEVC and no Widevine (prebuilt CEF); no HDR/P3 media queries.
+* Variants (decided 2026-12-03): CI builds and releases the standard variant on prebuilt CEF (Chromium brand, no
+  proprietary codecs). The codecs build (custom CEF with proprietary codecs plus our patches: Chrome brands, media
+  permission check) is documented in the README for users to build themselves, never distributed (codec patent
+  licensing). Claim the Google Chrome brand only in the codecs build: a "Chrome" without H.264 is worse than an honest
+  Chromium. Keep everything that works on prebuilt CEF working there; patches only add to it.
+* WebGL runs on the real GPU (ANGLE Metal on the Mac); SwiftShader without a GPU would be a strong bot signal.
 * Media permissions: CEF's `CheckMediaAccessPermission` always answers "allowed" (libcef `media_access_query.cc`),
   so `enumerateDevices` would expose every camera, microphone and speaker. The `use-fake-ui-for-media-stream=deny`
   switch makes Chromium answer "not allowed": devices are hidden like in Chrome, but camera and microphone then read
   `denied` and `getUserMedia` fails at once (a user who blocked capture). Only a CEF patch gives `prompt` plus hidden
-  devices; do that if we move to a custom build. WebGL runs on the real GPU (SwiftShader
-  without GPU would be a strong bot signal).
+  devices; that patch belongs to the codecs build.
 * OSR geometry: without `root_screen_rect` CEF reports `outerWidth/Height` equal to the viewport at (0,0), a classic
   headless signal. `display.rs` reports the real main screen and a virtual Chrome window around the viewport (87 px
   toolbar). `CefScreenInfo` has no color space, so report depth 24: Chrome pairs depth 30 only with HDR.
