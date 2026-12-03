@@ -1,0 +1,173 @@
+# ghostpane
+
+**A web browser built for AI agents.** ghostpane is a standalone browser whose primary user is an agent, not a person.
+It doesn't remote-control an installed Chrome. It's its own application, written in Rust on top of the Chromium engine
+(via [CEF](https://bitbucket.org/chromiumembedded/cef)). By default it runs without a window. When you want to see
+what the agent is doing, you open a pane and watch live: which pages it opens, where it clicks, what it types and why.
+You can take over at any moment and hand control back.
+
+> **Status: concept.** Nothing is implemented yet. This README describes what ghostpane is meant to become. The first
+> milestone is a technical spike and a benchmark (see [Roadmap](#roadmap)).
+
+## Why
+
+Agents that browse today either fetch raw HTML or drive a regular browser through an automation protocol.
+
+- **Plain fetching** fails on modern sites. Single-page apps render their content with JavaScript, and many sites
+  sit behind bot protection that rejects anything but a real browser.
+- **Driving a regular browser** works better, but the browser was built for humans. Automation is bolted on through a
+  debugging port, leaves fingerprints that bot protection looks for, and needs a restart to switch between headless
+  and visible mode.
+
+ghostpane starts from the other end: a browser designed around an agent API, with live view and human takeover built
+in.
+
+## Planned features
+
+- **Agent API as the native interface.** Compact page snapshots with stable element references, a queryable log of
+  network responses, action results that report what changed (navigation, new requests, DOM changes), waits on
+  conditions, and a reason attached to every action.
+- **Headless by default, visible on demand.** Pages always render off-screen. Opening or closing a window on a running
+  session doesn't restart or reset it.
+- **Live view and takeover.** A native window, or a remote viewer in any browser for headless servers, shows the page
+  with the agent's cursor, clicks, the highlighted target, typed text (secrets masked) and a timeline of actions. The
+  user can pause the agent, act themselves (for example to log in or solve a CAPTCHA) and hand back. Sessions can be
+  recorded and replayed.
+- **JavaScript-heavy sites.** SPAs, lazy loading, infinite scroll, data loaded on click, consent dialogs. Example
+  target: a player's statistics for a given match on sofascore.com, which a plain HTTP fetch can't get.
+- **Bot-protected sites.** Cloudflare (including Turnstile), DataDome, Akamai, PerimeterX and similar should not block
+  normal browsing. When a site insists on a human check, ghostpane hands over to the user instead of trying to defeat
+  it.
+- **MCP built in.** The Model Context Protocol over stdio for local agents (Claude Code and similar) and over HTTP for
+  remote ones. A CLI and a Rust API share the same core.
+- **Cross-platform.** macOS (Apple Silicon and Intel), Linux (x64, arm64) and Windows (x64) from one codebase.
+
+## Background: what gets through bot protection
+
+A test on 2026-11-10 against six sites that answer plain fetches with 403 or 503 (TME, manuals.plus, Amazon, Allegro,
+eBay, money.hu):
+
+| Setup | Passed |
+|---|---|
+| `curl` | 0/6 |
+| Obscura (a Rust headless browser, stealth build) | 1/6 |
+| Installed Chrome over raw CDP, own profile, **visible window, macOS** | **6/6**, 6–9 s per page |
+| The same in Chrome's headless mode (macOS and Linux, user agent fixed) | 2–3/6 depending on OS; Cloudflare Turnstile failed everywhere |
+
+Two conclusions shaped ghostpane:
+
+1. **A real Chromium engine is required.** Modern sites need the whole web platform (DOM, hundreds of Web APIs, CSS
+   layout, rendering), and bot protection fingerprints exactly the details a new engine gets wrong: TLS and HTTP/2
+   fingerprints, JavaScript engine quirks, canvas and WebGL output. That's why ghostpane doesn't write its own engine.
+   Agent browsers on the market (Atlas, Comet, Browserbase) are Chromium-based too.
+2. **Chrome's headless mode is what gets caught.** ghostpane uses CEF's off-screen rendering instead: a normal browser
+   that paints into a buffer ghostpane controls, so most headless tells should disappear. The first milestone tests
+   this.
+
+## How it works
+
+```
+                    ┌──────────────────────── ghostpane (Rust, browser process) ────────────────────────┐
+ agent ──MCP──────► │ agent API ─► session/tab manager ─► CEF browser host (off-screen rendering)       │
+ (stdio / HTTP)     │                 │   input: host mouse and keyboard events (trusted)               │
+                    │                 │   paint: frames ─► window view / remote viewer / recording      │
+                    │                 │   network: request/response handlers ─► network store          │
+                    │                 │   page: in-process DevTools calls + isolated script ─► snapshot │
+                    │  window (winit + wgpu): page texture + overlay + egui panels (timeline, tabs)     │
+                    │  remote viewer (axum, WebSocket frames) ◄── user's browser                        │
+                    └───────────────────────────────────────────────────────────────────────────────────┘
+                       CEF subprocesses: renderer, GPU, network, utility
+```
+
+**Rendering.** Every page renders off-screen, always. Headless means no window is created; *show* opens a native
+window that presents the same frames, *hide* closes it. The overlay (agent cursor, click ripple, target box) is drawn
+by ghostpane on top of the page, never injected into the page.
+
+**Input.** Agent actions go through the same input pipeline as a real user's, so pages see trusted events. On
+protected sites, input is human-like: mouse paths with timing, per-key typing delays. During takeover the user's input
+travels the same way and the agent pauses.
+
+**Getting data out**, in order of preference:
+
+1. **Network store.** SPAs load their data as JSON. ghostpane records the page's own responses and lets the agent query
+   them by URL pattern and JSON path.
+2. **In-page fetch.** A `fetch()` from the page's origin, with the browser's cookies and network fingerprint, to call a
+   site's JSON API directly once the page has loaded.
+3. **Snapshot and DOM extraction.** A compact text outline of the rendered page, with references the agent can click
+   or read.
+4. **Screenshots** for vision models, as the last resort.
+
+Helpers: wait for text, a selector, network idle or a matching response; scroll until no new content; dismiss common
+consent dialogs; capture downloads.
+
+**Looking like Chrome.** CEF is Chromium, but not branded Google Chrome, and the differences are fingerprinting
+signals: client-hint brands, missing proprietary codecs in prebuilt CEF, the `window.chrome` object, a software WebGL
+renderer on machines without a GPU. The benchmark measures which ones matter and ghostpane fixes those; the network
+fingerprint already matches Chrome of the same version.
+
+**Agent interface.** MCP tools, roughly: `open`, `snapshot`, `click`, `type`, `press`, `select`, `scroll`, `wait_for`,
+`extract`, `network_list`, `network_get`, `page_fetch`, `screenshot`, `eval`, `tabs`, `show`, `hide`, `handoff`,
+`close`. Every action takes an optional `reason`, shown in the live view's timeline.
+
+## Usage (planned)
+
+```sh
+# Open a page and watch it
+ghostpane open https://example.com --show
+
+# Attach a window to a running headless session
+ghostpane show <session>
+
+# One-shot fetch with extraction
+ghostpane fetch https://example.com --extract "h1"
+
+# Run as an MCP server over stdio
+ghostpane mcp
+```
+
+## Roadmap
+
+| Milestone | Scope |
+|---|---|
+| **M0** Spike and benchmark | Minimal Rust and CEF app on macOS: load a page, show it in a window, click and type, capture a JSON response. Benchmark against JavaScript-heavy and bot-protected sites (the six above, sofascore, Cloudflare and DataDome pages), hidden and shown, compared with stock Chrome; fingerprint checks; Linux and Windows. Decides whether a custom CEF build is needed. |
+| **M1** Core and MCP (stdio) | Sessions, tabs, profiles, input, network store, snapshots with references, action results, in-page fetch. End-to-end example: sofascore player statistics as JSON. |
+| **M2** Window UI | Show and hide on running sessions, overlay, action timeline, takeover and hand-back. |
+| **M3** Remote viewer and MCP over HTTP | Live view for headless servers, recording and replay, handoff notifications. |
+| **M4** Packaging and CI | Builds for all three platforms, signed macOS bundle, Linux server variant, CEF update workflow. |
+
+## Building
+
+Not buildable yet. The plan:
+
+- A stable Rust toolchain via `rustup`; the CEF binary distribution is downloaded at build time by the
+  [`cef`](https://crates.io/crates/cef) crate.
+- Releases ship as a per-platform bundle, since CEF adds roughly 250–350 MB: a macOS `.app` (signed and notarized),
+  a Windows folder with `ghostpane.exe`, a Linux tarball (later AppImage or deb) plus a server variant without the
+  window.
+- CI on GitHub Actions for macOS arm64 and x64, Linux x64 and arm64, Windows x64.
+
+## Security and responsible use
+
+- ghostpane is meant to browse the way a person does, on behalf of a person who can watch and step in. It doesn't
+  solve CAPTCHAs or evade access controls. Respect the terms of service and rate limits of the sites you visit.
+- Page content is untrusted input for an agent. Tool results mark it as page data, so agents can treat it as data, not
+  instructions.
+- Optional domain allow and deny lists, and approval for new domains. No autofill of stored credentials. Downloads go
+  into a per-session directory, and every action and request is logged per session.
+- Profiles and recordings stay local.
+- ghostpane tracks CEF releases (which follow Chrome stable roughly every four weeks), because agents visit arbitrary
+  sites and security fixes matter.
+
+## Prior art
+
+[Playwright MCP](https://github.com/microsoft/playwright-mcp) (accessibility-snapshot tools for agents),
+[browser-use](https://github.com/browser-use/browser-use) and [Stagehand](https://github.com/browserbase/stagehand)
+(LLM automation on top of Playwright or CDP), Browserbase (hosted browsers with live view), Atlas and Comet
+(Chromium-based AI browsers), Obscura and [Lightpanda](https://github.com/lightpanda-io/browser) (from-scratch headless
+engines: fast, but they fail on protected sites). ghostpane's angle: a self-hosted, agent-first browser on a real
+Chromium engine, with live view and takeover without restart, and network-first extraction.
+
+## License
+
+[MIT](LICENSE). Release bundles also contain CEF and Chromium, which come under their own licenses (BSD-style
+and others); those notices ship with the bundles.

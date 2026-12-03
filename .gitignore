@@ -1,0 +1,14 @@
+.DS_Store
+node_modules/
+dist/
+.env
+.env.*
+CLAUDE.local.md
+# browser profiles, downloads, recordings, benchmark artefacts
+profiles/
+downloads/
+recordings/
+bench/results/raw/
+# Rust build output, CEF binary distributions and custom builds
+target/
+vendor/cef/
