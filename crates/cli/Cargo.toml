@@ -14,6 +14,8 @@ path = "src/main.rs"
 # The macOS bundler copies this same binary into the helper apps.
 [package.metadata.cef.bundle]
 helper_name = "ghostpane"
+# App icon: mac/ghostpane.icns in here.
+resources_path = "../../packaging/macos-bundle/resources"
 
 [dependencies]
 cef = { workspace = true, features = ["sandbox"] }

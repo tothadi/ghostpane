@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/mark-dark.svg">
+    <img src="assets/brand/mark-light.svg" alt="" width="96">
+  </picture>
+</p>
+
 # ghostpane
 
 **A web browser built for AI agents.** ghostpane is a standalone browser whose primary user is an agent, not a person.
