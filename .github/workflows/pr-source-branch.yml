@@ -1,0 +1,26 @@
+name: PR source branch
+
+# Pull requests into main may only come from this repository's development branch.
+# Make this job a required status check on main to enforce it.
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  source-branch:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require development as the source branch
+        env:
+          HEAD_REF: ${{ github.head_ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          BASE_REPO: ${{ github.repository }}
+        run: |
+          if [ "$HEAD_REF" != "development" ] || [ "$HEAD_REPO" != "$BASE_REPO" ]; then
+            echo "::error::Pull requests into main must come from ${BASE_REPO}:development (got ${HEAD_REPO}:${HEAD_REF})."
+            exit 1
+          fi
+          echo "Source branch is ${BASE_REPO}:development."
