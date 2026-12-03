@@ -1,0 +1,13 @@
+# Local smoke test
+
+A page that exercises the M0 spike without touching real sites: typing and Enter in an input, a click that
+fetches `data.json`, and a few fingerprint values printed on the page (UA, client-hint brands, `webdriver`,
+visibility, focus, screen, WebGL renderer, `window.chrome`, plugins).
+
+```sh
+python3 -m http.server 8765 --bind 127.0.0.1 --directory bench/local &
+target/bundle/ghostpane.app/Contents/MacOS/ghostpane http://127.0.0.1:8765/ < bench/local/smoke.txt
+```
+
+Expected: `event json id=0 ... url=http://127.0.0.1:8765/data.json?q=Messi%2010`, and `target/smoke.png` shows
+`Messi 10-x` in the input plus `enter trusted=true`, `click trusted=true` and `fetched 2 items`.

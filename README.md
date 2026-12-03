@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/mark-dark.svg">
+    <img src="assets/brand/mark-light.svg" alt="" width="96">
+  </picture>
+</p>
+
 # ghostpane
 
 **A web browser built for AI agents.** ghostpane is a standalone browser whose primary user is an agent, not a person.
@@ -6,8 +13,9 @@ It doesn't remote-control an installed Chrome. It's its own application, written
 what the agent is doing, you open a pane and watch live: which pages it opens, where it clicks, what it types and why.
 You can take over at any moment and hand control back.
 
-> **Status: concept.** Nothing is implemented yet. This README describes what ghostpane is meant to become. The first
-> milestone is a technical spike and a benchmark (see [Roadmap](#roadmap)).
+> **Status: early spike.** A minimal macOS prototype loads pages off-screen, clicks and types through host events,
+> captures JSON responses and opens or closes its window without restarting. Everything else in this README describes
+> what ghostpane is meant to become (see [Roadmap](#roadmap)).
 
 ## Why
 
@@ -105,6 +113,14 @@ signals: client-hint brands, missing proprietary codecs in prebuilt CEF, the `wi
 renderer on machines without a GPU. The benchmark measures which ones matter and ghostpane fixes those; the network
 fingerprint already matches Chrome of the same version.
 
+Two of these, the brands and the codecs, need a custom CEF build, and they go together: a browser that says
+"Google Chrome" but can't play H.264 doesn't exist, so it stands out more than an honest Chromium. ghostpane therefore
+comes in two variants:
+
+- **Standard** (released binaries): prebuilt CEF, reports itself as Chromium, no H.264, AAC or HEVC.
+- **Codecs build** (build it yourself): a CEF built with proprietary codecs plus ghostpane's patches, so it reports
+  Google Chrome like the real thing. Not released as a binary because of codec patent licensing.
+
 **Agent interface.** MCP tools, roughly: `open`, `snapshot`, `click`, `type`, `press`, `select`, `scroll`, `wait_for`,
 `extract`, `network_list`, `network_get`, `page_fetch`, `screenshot`, `eval`, `tabs`, `show`, `hide`, `handoff`,
 `close`. Every action takes an optional `reason`, shown in the live view's timeline.
@@ -133,18 +149,34 @@ ghostpane mcp
 | **M1** Core and MCP (stdio) | Sessions, tabs, profiles, input, network store, snapshots with references, action results, in-page fetch. End-to-end example: sofascore player statistics as JSON. |
 | **M2** Window UI | Show and hide on running sessions, overlay, action timeline, takeover and hand-back. |
 | **M3** Remote viewer and MCP over HTTP | Live view for headless servers, recording and replay, handoff notifications. |
-| **M4** Packaging and CI | Builds for all three platforms, signed macOS bundle, Linux server variant, CEF update workflow. |
+| **M4** Packaging and CI | Builds for all three platforms, signed macOS bundle, Linux server variant, CEF update workflow, release binaries of the standard variant, tested instructions and patches for the codecs build. |
 
 ## Building
 
-Not buildable yet. The plan:
+Today only the M0 spike builds, on macOS (Apple Silicon): `cargo run -p ghostpane-macos-bundle` produces
+`target/bundle/ghostpane.app`. It needs `cmake` and `ninja` on the `PATH`; the CEF 158 binary distribution is taken
+from `vendor/cef`, or downloaded there on the first build. The plan:
 
 - A stable Rust toolchain via `rustup`; the CEF binary distribution is downloaded at build time by the
   [`cef`](https://crates.io/crates/cef) crate.
 - Releases ship as a per-platform bundle, since CEF adds roughly 250–350 MB: a macOS `.app` (signed and notarized),
   a Windows folder with `ghostpane.exe`, a Linux tarball (later AppImage or deb) plus a server variant without the
   window.
-- CI on GitHub Actions for macOS arm64 and x64, Linux x64 and arm64, Windows x64.
+- CI on GitHub Actions for macOS arm64 and x64, Linux x64 and arm64, Windows x64. CI builds the standard variant,
+  and releases on GitHub carry its binaries.
+
+### Codecs build (planned, not yet tested)
+
+The released binaries use the prebuilt CEF distribution, which has no proprietary codecs (H.264, AAC, HEVC). Shipping
+those decoders may need patent licenses, so ghostpane doesn't distribute them; you can build them for yourself:
+
+1. Build CEF with CEF's `automate-git.py`, the CEF branch matching the pinned `cef` crate, the GN arguments
+   `proprietary_codecs=true ffmpeg_branding=Chrome`, and the patches from `packaging/cef-patches/` (to be added):
+   Google Chrome client-hint brands, and media permission checks that go through Chrome's permission logic.
+2. Point `CEF_PATH` at the resulting binary distribution and build ghostpane as usual.
+
+A Chromium build needs a lot of disk (about 100 GB) and memory, and a Mac to build for macOS. CEF follows Chrome stable
+about every four weeks, so the build has to be repeated with each ghostpane update.
 
 ## Security and responsible use
 

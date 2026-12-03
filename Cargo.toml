@@ -1,0 +1,21 @@
+[workspace]
+resolver = "3"
+members = ["crates/cli", "packaging/macos-bundle"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/tothadi/ghostpane"
+publish = false
+
+[workspace.dependencies]
+# Pinned: CEF follows Chrome stable (~4 weeks); bump deliberately together with vendor/cef.
+cef = { version = "=158.0.0", default-features = false }
+winit = "0.30"
+wgpu = "30"
+pollster = "0.4"
+png = "0.18"
+# macOS system queries (screen, languages); same objc2 generation as winit 0.30.
+objc2-foundation = { version = "0.2", features = ["NSArray", "NSGeometry", "NSLocale", "NSString"] }
+objc2-app-kit = { version = "0.2", features = ["NSScreen"] }

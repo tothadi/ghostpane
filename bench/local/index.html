@@ -1,0 +1,27 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>ghostpane spike</title>
+<style>body{font:20px sans-serif;margin:20px} input{font-size:20px;width:400px} button{font-size:20px;position:absolute;left:20px;top:120px;width:200px;height:50px} #log{position:absolute;top:200px;left:20px;white-space:pre}</style></head>
+<body>
+<input id="q" style="position:absolute;left:20px;top:40px;height:40px" placeholder="type here">
+<button id="b">Load data</button>
+<div id="log"></div>
+<script>
+const log = (m) => { document.getElementById('log').textContent += m + '\n'; };
+const q = document.getElementById('q');
+q.addEventListener('keydown', e => { if (e.key === 'Enter') log('enter trusted=' + e.isTrusted + ' value=' + q.value); });
+document.getElementById('b').addEventListener('click', async e => {
+  log('click trusted=' + e.isTrusted + ' at ' + e.clientX + ',' + e.clientY);
+  const r = await fetch('/data.json?q=' + encodeURIComponent(q.value));
+  const j = await r.json();
+  log('fetched ' + j.items.length + ' items');
+});
+log('ua=' + navigator.userAgent);
+log('brands=' + JSON.stringify((navigator.userAgentData||{}).brands));
+log('webdriver=' + navigator.webdriver + ' visibility=' + document.visibilityState + ' focus=' + document.hasFocus());
+log('screen=' + screen.width + 'x' + screen.height + ' dpr=' + devicePixelRatio + ' inner=' + innerWidth + 'x' + innerHeight);
+const gl = document.createElement('canvas').getContext('webgl');
+const dbg = gl && gl.getExtension('WEBGL_debug_renderer_info');
+log('webgl=' + (dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : 'n/a'));
+log('chrome=' + typeof window.chrome + ' keys=' + Object.keys(window.chrome||{}).join(','));
+log('plugins=' + navigator.plugins.length + ' pdf=' + navigator.pdfViewerEnabled);
+</script></body></html>
