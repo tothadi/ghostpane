@@ -99,7 +99,9 @@ target/bundle/ghostpane.app/Contents/MacOS/ghostpane [--show] URL < commands.txt
 ```
 
 The binary only runs from the bundle (it loads the framework relative to itself). Commands come one per line on stdin
-(`ghostpane --help`); results and events go to stdout as `ok …`, `err …`, `event …` lines. `GHOSTPANE_CEF_LOG=1`
+(`ghostpane --help`) and act on the active tab (`tab-new`, `tab ID`, `tabs`, `tab-close`); results and events go to
+stdout as `ok …`, `err …`, `event …` lines (load events carry `tab=N`, captures `id=N` in the session's store).
+`GHOSTPANE_CEF_LOG=1`
 enables Chromium logging to stderr. Verify page rendering with `shot PATH`; to check the window itself, capture only
 that window (`screencapture -l <window id>`), never the whole screen (the developer's other apps are on it).
 
@@ -112,8 +114,11 @@ that window (`screencapture -l <window id>`), never the whole screen (the develo
   flagged spoils the benchmark.
 * Benchmark baseline is the installed Google Chrome; results go into `bench/README.md` as a table.
 * Never use anyone's personal browser profile; ghostpane profiles live under `profiles/` (gitignored).
+* `profiles/` is CEF's root cache directory, like Chrome's "User Data": each session's profile is a request context in
+  `profiles/<name>`, the global context uses `profiles/default`. Profiles created before 2026-12-04 kept their data in
+  `profiles/<name>/Default/` and start empty under the new layout (sites ask for consent again).
 
-## Layout (`engine`, `ui` and `cli` exist; the stdin controller in `cli` moves to `core` in M1; the rest is planned)
+## Layout (`engine`, `core`, `ui` and `cli` exist; the rest is planned)
 
 ```
 crates/engine/     CEF integration: app, browser hosts, OSR, input, request/response handlers, devtools calls

@@ -1,0 +1,354 @@
+//! Sessions and tabs on top of the engine.
+//!
+//! A session is one profile (cookies, cache and storage in `profiles/<name>`, a CEF request context)
+//! with its network store; a tab is one off-screen browser in a session, with its own page state and
+//! input scheduler. Everything here runs on the CEF UI thread (the main thread): callers drive the
+//! runtime with [`Runtime::tick`] after every round of the engine's message loop.
+
+use ghostpane_engine::browser::{
+    self, BrowserKey, BrowserSinks, Captured, EngineEvent, EventSender, NetStore, PageState, Viewport,
+};
+use ghostpane_engine::cef::{
+    Browser, BrowserHost, CefString, ImplBrowser, ImplBrowserHost, ImplFrame, KeyEvent, RequestContext,
+};
+use ghostpane_engine::display::Display;
+use ghostpane_engine::input::{Scheduler, Step};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+pub type SessionId = u32;
+pub type TabId = BrowserKey;
+
+/// A navigation counts as settled once loading stopped for this long.
+const LOAD_SETTLE: Duration = Duration::from_millis(300);
+/// Upper bound for waiting on a load: pages with endless ad refreshes never go quiet.
+const LOAD_TIMEOUT: Duration = Duration::from_secs(30);
+
+pub struct Session {
+    pub id: SessionId,
+    pub profile: String,
+    context: RequestContext,
+    net: NetStore,
+    closing: bool,
+}
+
+pub struct Tab {
+    pub id: TabId,
+    pub session: SessionId,
+    browser: Browser,
+    page: Rc<PageState>,
+    sched: Scheduler,
+    closing: bool,
+}
+
+impl Tab {
+    pub fn page(&self) -> &Rc<PageState> {
+        &self.page
+    }
+
+    pub fn host(&self) -> Option<BrowserHost> {
+        self.browser.host()
+    }
+
+    pub fn url(&self) -> String {
+        self.browser
+            .main_frame()
+            .map(|f| CefString::from(&f.url()).to_string())
+            .unwrap_or_default()
+    }
+}
+
+pub struct Runtime {
+    display: Display,
+    profiles_dir: PathBuf,
+    sessions: BTreeMap<SessionId, Session>,
+    tabs: BTreeMap<TabId, Tab>,
+    next_session: SessionId,
+    next_tab: TabId,
+    events_tx: EventSender,
+    events_rx: Receiver<EngineEvent>,
+}
+
+impl Runtime {
+    /// `profiles_dir` must be the directory given to `Engine::start`. Call on the main thread.
+    pub fn new(profiles_dir: &Path) -> Self {
+        let (events_tx, events_rx) = channel();
+        Runtime {
+            display: Display::main(),
+            profiles_dir: profiles_dir.to_path_buf(),
+            sessions: BTreeMap::new(),
+            tabs: BTreeMap::new(),
+            next_session: 1,
+            next_tab: 1,
+            events_tx,
+            events_rx,
+        }
+    }
+
+    pub fn display(&self) -> Display {
+        self.display
+    }
+
+    // --- sessions ----------------------------------------------------------------------------
+
+    /// Opens the session for `profile`, or returns the one already open: a profile directory can
+    /// only be used by one request context at a time.
+    pub fn open_session(&mut self, profile: &str) -> Result<SessionId, String> {
+        if profile.is_empty()
+            || profile.contains(['/', '\\'])
+            || profile.starts_with('.')
+            || profile == "default"
+        {
+            return Err(format!("invalid profile name: {profile:?}"));
+        }
+        if let Some(s) = self.sessions.values().find(|s| s.profile == profile && !s.closing) {
+            return Ok(s.id);
+        }
+        let dir = self.profiles_dir.join(profile);
+        std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+        let context = browser::create_request_context(&dir)
+            .ok_or_else(|| format!("cannot create request context for profile {profile}"))?;
+        let id = self.next_session;
+        self.next_session += 1;
+        self.sessions.insert(
+            id,
+            Session {
+                id,
+                profile: profile.to_string(),
+                context,
+                net: Arc::new(Mutex::new(Vec::new())),
+                closing: false,
+            },
+        );
+        Ok(id)
+    }
+
+    pub fn sessions(&self) -> impl Iterator<Item = &Session> {
+        self.sessions.values().filter(|s| !s.closing)
+    }
+
+    /// The session's captured responses (JSON and HTML documents), in capture order.
+    pub fn net(&self, session: SessionId) -> Result<&NetStore, String> {
+        self.sessions
+            .get(&session)
+            .map(|s| &s.net)
+            .ok_or_else(|| format!("no session {session}"))
+    }
+
+    /// Calls `f` with one captured response of the session.
+    pub fn with_capture<R>(
+        &self,
+        session: SessionId,
+        id: usize,
+        f: impl FnOnce(&Captured) -> R,
+    ) -> Result<R, String> {
+        let net = self.net(session)?.lock().unwrap();
+        net.get(id).map(f).ok_or_else(|| format!("no response {id}"))
+    }
+
+    /// Closes every tab of the session; the session itself goes once they are gone.
+    pub fn close_session(&mut self, session: SessionId) -> Result<(), String> {
+        let s = self.sessions.get_mut(&session).filter(|s| !s.closing).ok_or_else(|| format!("no session {session}"))?;
+        s.closing = true;
+        let tabs: Vec<TabId> = self.tabs().filter(|t| t.session == session).map(|t| t.id).collect();
+        for tab in tabs {
+            self.close_tab(tab)?;
+        }
+        Ok(())
+    }
+
+    // --- tabs --------------------------------------------------------------------------------
+
+    /// Opens a tab in `session` with a viewport of `size` CSS pixels and starts loading `url`.
+    pub fn open_tab(&mut self, session: SessionId, url: &str, size: (u32, u32)) -> Result<TabId, String> {
+        let id = self.next_tab;
+        let page = Rc::new(PageState::default());
+        page.viewport.set(Some(Viewport { width: size.0, height: size.1, scale: self.display.scale }));
+        page.nav_pending.set(true);
+        let s = self
+            .sessions
+            .get_mut(&session)
+            .filter(|s| !s.closing)
+            .ok_or_else(|| format!("no session {session}"))?;
+        let sinks = BrowserSinks { key: id, page: page.clone(), net: s.net.clone(), events: self.events_tx.clone() };
+        let browser = browser::create_browser(url, self.display, sinks, Some(&mut s.context))
+            .ok_or("cannot create browser")?;
+        self.next_tab += 1;
+        self.tabs.insert(id, Tab { id, session, browser, page, sched: Scheduler::new(), closing: false });
+        Ok(id)
+    }
+
+    pub fn tab(&self, tab: TabId) -> Result<&Tab, String> {
+        self.tabs.get(&tab).filter(|t| !t.closing).ok_or_else(|| format!("no tab {tab}"))
+    }
+
+    fn tab_mut(&mut self, tab: TabId) -> Result<&mut Tab, String> {
+        self.tabs.get_mut(&tab).filter(|t| !t.closing).ok_or_else(|| format!("no tab {tab}"))
+    }
+
+    /// Open tabs, oldest first.
+    pub fn tabs(&self) -> impl Iterator<Item = &Tab> {
+        self.tabs.values().filter(|t| !t.closing)
+    }
+
+    pub fn goto(&mut self, tab: TabId, url: &str) -> Result<(), String> {
+        let t = self.tab(tab)?;
+        let frame = t.browser.main_frame().ok_or("no main frame")?;
+        t.page.nav_pending.set(true);
+        frame.load_url(Some(&CefString::from(url)));
+        Ok(())
+    }
+
+    pub fn close_tab(&mut self, tab: TabId) -> Result<(), String> {
+        let t = self.tab_mut(tab)?;
+        t.closing = true;
+        if let Some(host) = t.browser.host() {
+            host.close_browser(1);
+        }
+        Ok(())
+    }
+
+    /// Asks every tab to close; [`Runtime::all_closed`] tells when they are gone.
+    pub fn close_all(&mut self) {
+        let ids: Vec<TabId> = self.tabs().map(|t| t.id).collect();
+        for id in ids {
+            let _ = self.close_tab(id);
+        }
+    }
+
+    pub fn all_closed(&self) -> bool {
+        self.tabs.is_empty()
+    }
+
+    /// Sets the viewport (CSS pixels and device scale) and tells the page.
+    pub fn set_viewport(&mut self, tab: TabId, viewport: Viewport) -> Result<(), String> {
+        let t = self.tab(tab)?;
+        let old = t.page.viewport.replace(Some(viewport));
+        if let Some(host) = t.browser.host() {
+            if old.is_none_or(|o| (o.scale - viewport.scale).abs() > f32::EPSILON) {
+                host.notify_screen_info_changed();
+            }
+            host.was_resized();
+        }
+        Ok(())
+    }
+
+    // --- input -------------------------------------------------------------------------------
+
+    /// Human-like mouse path to (x, y) and a click there (CSS pixels).
+    pub fn click(&mut self, tab: TabId, x: i32, y: i32) -> Result<(), String> {
+        self.tab_mut(tab)?.sched.click(x, y);
+        Ok(())
+    }
+
+    pub fn move_to(&mut self, tab: TabId, x: i32, y: i32) -> Result<(), String> {
+        self.tab_mut(tab)?.sched.move_to(x, y);
+        Ok(())
+    }
+
+    pub fn type_text(&mut self, tab: TabId, text: &str) -> Result<(), String> {
+        self.tab_mut(tab)?.sched.type_text(text);
+        Ok(())
+    }
+
+    /// Presses a named key (enter, tab, escape, arrows, ...).
+    pub fn press(&mut self, tab: TabId, key: &str) -> Result<(), String> {
+        if self.tab_mut(tab)?.sched.press(key) { Ok(()) } else { Err(format!("unknown key {key}")) }
+    }
+
+    /// Wheel scroll at the mouse position; positive `dy` scrolls up (CEF's convention).
+    pub fn scroll(&mut self, tab: TabId, dx: i32, dy: i32) -> Result<(), String> {
+        self.tab_mut(tab)?.sched.scroll(dx, dy);
+        Ok(())
+    }
+
+    /// Key events to send right away, in order (the user's own typing in the window).
+    pub fn send_keys_now(&mut self, tab: TabId, keys: Vec<KeyEvent>) -> Result<(), String> {
+        self.tab_mut(tab)?.sched.now_keys(keys);
+        Ok(())
+    }
+
+    /// Sends one input step right away (the user's own mouse in the window) and keeps the agent's
+    /// next mouse path starting from where the user left the pointer.
+    pub fn send_user_step(&mut self, tab: TabId, step: Step) -> Result<(), String> {
+        let t = self.tab_mut(tab)?;
+        if let Step::MouseMove { x, y, .. } = step {
+            t.sched.set_mouse(x, y);
+        }
+        if let Some(host) = t.browser.host() {
+            if matches!(step, Step::MouseDown { .. }) {
+                host.set_focus(1);
+            }
+            step.send(&host);
+        }
+        Ok(())
+    }
+
+    // --- waiting -----------------------------------------------------------------------------
+
+    /// True once the tab's navigation (requested at `since` or earlier) has settled, or after the
+    /// load timeout.
+    pub fn load_settled(&self, tab: TabId, since: Instant) -> Result<bool, String> {
+        let t = self.tab(tab)?;
+        let settled = !t.page.loading.get() && !t.page.nav_pending.get();
+        Ok((settled && since.elapsed() > LOAD_SETTLE) || since.elapsed() > LOAD_TIMEOUT)
+    }
+
+    /// True when the tab has no scheduled input events left.
+    pub fn input_idle(&self, tab: TabId) -> Result<bool, String> {
+        Ok(self.tab(tab)?.sched.is_idle())
+    }
+
+    // --- output ------------------------------------------------------------------------------
+
+    /// The tab's latest frame as PNG, with its size in physical pixels.
+    pub fn screenshot_png(&self, tab: TabId) -> Result<(Vec<u8>, u32, u32), String> {
+        let frame = self.tab(tab)?.page.frame.borrow();
+        if frame.width == 0 {
+            return Err("no frame painted yet".into());
+        }
+        let mut rgba = frame.bgra.clone();
+        for px in rgba.as_chunks_mut::<4>().0 {
+            px.swap(0, 2);
+        }
+        let mut png = Vec::new();
+        let mut enc = png::Encoder::new(&mut png, frame.width, frame.height);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut writer = enc.write_header().map_err(|e| e.to_string())?;
+        writer.write_image_data(&rgba).map_err(|e| e.to_string())?;
+        writer.finish().map_err(|e| e.to_string())?;
+        Ok((png, frame.width, frame.height))
+    }
+
+    // --- driving -----------------------------------------------------------------------------
+
+    /// One round of work after the engine's message loop: sends due input events and drops tabs
+    /// (and emptied sessions) whose browsers have closed.
+    pub fn tick(&mut self) {
+        let now = Instant::now();
+        for t in self.tabs.values_mut().filter(|t| !t.closing) {
+            let steps = t.sched.due(now);
+            if steps.is_empty() {
+                continue;
+            }
+            if let Some(host) = t.browser.host() {
+                for step in steps {
+                    step.send(&host);
+                }
+            }
+        }
+        self.tabs.retain(|_, t| !t.page.closed.get());
+        let tabs = &self.tabs;
+        self.sessions.retain(|id, s| !s.closing || tabs.values().any(|t| t.session == *id));
+    }
+
+    /// Events reported by the tabs since the last call.
+    pub fn drain_events(&mut self) -> Vec<EngineEvent> {
+        self.events_rx.try_iter().collect()
+    }
+}

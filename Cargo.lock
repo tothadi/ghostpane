@@ -837,10 +837,18 @@ dependencies = [
 name = "ghostpane-cli"
 version = "0.0.1"
 dependencies = [
+ "ghostpane-core",
  "ghostpane-engine",
  "ghostpane-ui",
- "png",
  "winit",
+]
+
+[[package]]
+name = "ghostpane-core"
+version = "0.0.1"
+dependencies = [
+ "ghostpane-engine",
+ "png",
 ]
 
 [[package]]

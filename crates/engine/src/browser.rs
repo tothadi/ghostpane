@@ -1,4 +1,5 @@
-//! CEF client for one off-screen browser: paint buffer, page state and JSON response capture.
+//! CEF client for one off-screen browser: paint buffer, page state, JSON and HTML capture, and
+//! events (loading, captures) reported to the owner through a channel.
 //!
 //! Render and load callbacks run on the CEF UI thread, which is the main thread here (external
 //! message pump), so their state lives in `Rc`/`Cell`. Network callbacks run on the IO thread and use
@@ -8,7 +9,40 @@ use crate::display::{CHROME_TOOLBAR_HEIGHT, Display, window_rect};
 use cef::*;
 use std::cell::{Cell, RefCell};
 use std::os::raw::c_int;
+use std::path::Path;
+use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
+
+/// The owner's identifier for one browser (a tab), echoed in its events.
+pub type BrowserKey = u32;
+
+/// What a browser reports to its owner.
+#[derive(Clone, Debug)]
+pub enum EngineEvent {
+    Loading { tab: BrowserKey, loading: bool },
+    LoadEnd { tab: BrowserKey, status: i32, url: String },
+    LoadError { tab: BrowserKey, code: String, text: String, url: String },
+    /// A response was stored in the network store under `id`.
+    Captured { tab: BrowserKey, id: usize, kind: CaptureKind, status: i32, bytes: usize, url: String },
+    CaptureFailed { tab: BrowserKey, url: String },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CaptureKind {
+    Json,
+    Html,
+}
+
+impl CaptureKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CaptureKind::Json => "json",
+            CaptureKind::Html => "html",
+        }
+    }
+}
+
+pub type EventSender = Sender<EngineEvent>;
 
 /// Off-screen viewport in CSS pixels plus the device scale factor the page renders at.
 #[derive(Clone, Copy, Debug)]
@@ -39,9 +73,12 @@ pub struct PageState {
     pub closed: Cell<bool>,
 }
 
-/// A captured JSON response.
+/// A captured response: JSON from any request, or the page's own HTML document.
 pub struct Captured {
     pub id: usize,
+    /// The tab whose page made the request.
+    pub tab: BrowserKey,
+    pub kind: CaptureKind,
     pub url: String,
     pub status: i32,
     pub mime: String,
@@ -54,12 +91,34 @@ pub type NetStore = Arc<Mutex<Vec<Captured>>>;
 /// Bodies above this size are cut off (the page still receives the full body).
 const MAX_BODY: usize = 16 * 1024 * 1024;
 
-/// Creates an off-screen browser for `url`, rendering into `page` and capturing into `net`.
+/// A request context (cookies, cache, local storage) persisted in `cache_dir`, which must be inside
+/// the root cache directory given to [`crate::Engine::start`].
+pub fn create_request_context(cache_dir: &Path) -> Option<RequestContext> {
+    let languages = crate::display::preferred_languages();
+    let settings = RequestContextSettings {
+        cache_path: CefString::from(cache_dir.to_string_lossy().as_ref()),
+        persist_session_cookies: 1,
+        accept_language_list: CefString::from(crate::display::accept_language_list(&languages).as_str()),
+        ..Default::default()
+    };
+    request_context_create_context(Some(&settings), None)
+}
+
+/// Everything a new browser reports into: its page state, the session's network store and the
+/// owner's event channel.
+pub struct BrowserSinks {
+    pub key: BrowserKey,
+    pub page: std::rc::Rc<PageState>,
+    pub net: NetStore,
+    pub events: EventSender,
+}
+
+/// Creates an off-screen browser for `url` in `context` (the global context when `None`).
 pub fn create_browser(
     url: &str,
-    page: std::rc::Rc<PageState>,
     display: Display,
-    net: NetStore,
+    sinks: BrowserSinks,
+    context: Option<&mut RequestContext>,
 ) -> Option<Browser> {
     let window_info = WindowInfo {
         windowless_rendering_enabled: 1,
@@ -72,14 +131,14 @@ pub fn create_browser(
         background_color: 0xFFFF_FFFF,
         ..Default::default()
     };
-    let mut client = build_client(page, display, net);
+    let mut client = build_client(display, sinks);
     let browser = browser_host_create_browser_sync(
         Some(&window_info),
         Some(&mut client),
         Some(&CefString::from(url)),
         Some(&settings),
         None,
-        None,
+        context,
     )?;
     if let Some(host) = browser.host() {
         // Rendering never stops when no window is shown: hidden pages throttle timers and
@@ -90,12 +149,13 @@ pub fn create_browser(
     Some(browser)
 }
 
-fn build_client(page: std::rc::Rc<PageState>, display: Display, net: NetStore) -> Client {
+fn build_client(display: Display, sinks: BrowserSinks) -> Client {
+    let BrowserSinks { key, page, net, events } = sinks;
     GpClient::new(
         GpRenderHandler::new(page.clone(), display),
-        GpLoadHandler::new(page.clone()),
+        GpLoadHandler::new(page.clone(), key, events.clone()),
         GpLifeSpanHandler::new(page),
-        GpRequestHandler::new(net),
+        GpRequestHandler::new(net, key, events),
     )
 }
 
@@ -224,6 +284,8 @@ wrap_render_handler! {
 wrap_load_handler! {
     struct GpLoadHandler {
         page: std::rc::Rc<PageState>,
+        key: BrowserKey,
+        events: EventSender,
     }
 
     impl LoadHandler {
@@ -239,14 +301,14 @@ wrap_load_handler! {
             if loading {
                 self.page.nav_pending.set(false);
             }
-            println!("event loading={loading}");
+            let _ = self.events.send(EngineEvent::Loading { tab: self.key, loading });
         }
 
         fn on_load_end(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, http_status_code: c_int) {
             let Some(frame) = frame else { return };
             if frame.is_main() != 0 {
-                let url = CefString::from(&frame.url());
-                println!("event load-end status={http_status_code} url={url}");
+                let url = CefString::from(&frame.url()).to_string();
+                let _ = self.events.send(EngineEvent::LoadEnd { tab: self.key, status: http_status_code, url });
             }
         }
 
@@ -261,7 +323,8 @@ wrap_load_handler! {
             if frame.is_some_and(|f| f.is_main() != 0) {
                 let text = error_text.map(|t| t.to_string()).unwrap_or_default();
                 let url = failed_url.map(|u| u.to_string()).unwrap_or_default();
-                println!("event load-error code={error_code:?} text={text} url={url}");
+                let code = format!("{error_code:?}");
+                let _ = self.events.send(EngineEvent::LoadError { tab: self.key, code, text, url });
             }
         }
     }
@@ -282,6 +345,8 @@ wrap_life_span_handler! {
 wrap_request_handler! {
     struct GpRequestHandler {
         net: NetStore,
+        key: BrowserKey,
+        events: EventSender,
     }
 
     impl RequestHandler {
@@ -297,6 +362,8 @@ wrap_request_handler! {
         ) -> Option<ResourceRequestHandler> {
             Some(GpResourceRequestHandler::new(
                 self.net.clone(),
+                self.key,
+                self.events.clone(),
                 Arc::new(Mutex::new(None)),
             ))
         }
@@ -309,6 +376,8 @@ type CaptureSlot = Arc<Mutex<Option<Arc<Mutex<FilterState>>>>>;
 wrap_resource_request_handler! {
     struct GpResourceRequestHandler {
         net: NetStore,
+        key: BrowserKey,
+        events: EventSender,
         capture: CaptureSlot,
     }
 
@@ -365,20 +434,24 @@ wrap_resource_request_handler! {
             let Some(state) = self.capture.lock().unwrap().take() else { return };
             let st = std::mem::take(&mut *state.lock().unwrap());
             if status != UrlrequestStatus::SUCCESS {
-                println!("event capture-failed url={}", st.url);
+                let _ = self.events.send(EngineEvent::CaptureFailed { tab: self.key, url: st.url });
                 return;
             }
             let mut net = self.net.lock().unwrap();
             let id = net.len();
-            let kind = if is_json(&st.mime) { "json" } else { "html" };
-            println!(
-                "event {kind} id={id} status={} bytes={} url={}",
-                st.status,
-                st.body.len(),
-                st.url
-            );
+            let kind = if is_json(&st.mime) { CaptureKind::Json } else { CaptureKind::Html };
+            let _ = self.events.send(EngineEvent::Captured {
+                tab: self.key,
+                id,
+                kind,
+                status: st.status,
+                bytes: st.body.len(),
+                url: st.url.clone(),
+            });
             net.push(Captured {
                 id,
+                tab: self.key,
+                kind,
                 url: st.url,
                 status: st.status,
                 mime: st.mime,

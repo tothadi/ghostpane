@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/engine", "crates/ui", "crates/cli", "packaging/macos-bundle"]
+members = ["crates/engine", "crates/core", "crates/ui", "crates/cli", "packaging/macos-bundle"]
 
 [workspace.package]
 version = "0.0.1"
@@ -11,6 +11,7 @@ publish = false
 
 [workspace.dependencies]
 ghostpane-engine = { path = "crates/engine" }
+ghostpane-core = { path = "crates/core" }
 ghostpane-ui = { path = "crates/ui" }
 # Pinned: CEF follows Chrome stable (~4 weeks); bump deliberately together with vendor/cef.
 cef = { version = "=158.0.0", default-features = false }

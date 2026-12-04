@@ -1,0 +1,12 @@
+[package]
+name = "ghostpane-core"
+description = "Sessions, tabs, profiles and the network store on top of the engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+ghostpane-engine.workspace = true
+png.workspace = true

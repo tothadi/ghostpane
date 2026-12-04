@@ -52,12 +52,14 @@ pub struct Engine {
     #[cfg(target_os = "macos")]
     _loader: library_loader::LibraryLoader,
     _args: args::Args,
-    profile_dir: PathBuf,
+    profiles_dir: PathBuf,
 }
 
 impl Engine {
-    /// Initializes CEF for the browser process with its cache and cookies in `profile_dir`.
-    pub fn start(profile_dir: &Path) -> Result<Engine, String> {
+    /// Initializes CEF for the browser process. Profiles (one request context each, see
+    /// [`browser::create_request_context`]) live in subdirectories of `profiles_dir`; the global
+    /// context keeps its data in `profiles_dir/default`.
+    pub fn start(profiles_dir: &Path) -> Result<Engine, String> {
         #[cfg(target_os = "macos")]
         let loader = load_framework(false);
         let _ = api_hash(sys::CEF_API_VERSION_LAST, 0);
@@ -69,9 +71,11 @@ impl Engine {
             return Err(format!("expected the browser process, CEF returned {code}"));
         }
 
-        std::fs::create_dir_all(profile_dir)
+        let default_profile = profiles_dir.join("default");
+        std::fs::create_dir_all(&default_profile)
             .map_err(|e| format!("cannot create profile directory: {e}"))?;
-        let profile = CefString::from(profile_dir.to_string_lossy().as_ref());
+        let root = CefString::from(profiles_dir.to_string_lossy().as_ref());
+        let default_profile = CefString::from(default_profile.to_string_lossy().as_ref());
         // Same UI locale and Accept-Language as Chrome on this machine (e.g. `hu-HU` and
         // `hu-HU,hu,en-US,en`), instead of CEF's en-US default.
         let languages = display::preferred_languages();
@@ -82,8 +86,8 @@ impl Engine {
             external_message_pump: 1,
             // Our own switches only (see on_before_command_line_processing); nothing from argv.
             command_line_args_disabled: 1,
-            root_cache_path: profile.clone(),
-            cache_path: profile,
+            root_cache_path: root,
+            cache_path: default_profile,
             persist_session_cookies: 1,
             ..Default::default()
         };
@@ -94,12 +98,12 @@ impl Engine {
             #[cfg(target_os = "macos")]
             _loader: loader,
             _args: args,
-            profile_dir: profile_dir.to_path_buf(),
+            profiles_dir: profiles_dir.to_path_buf(),
         })
     }
 
-    pub fn profile_dir(&self) -> &Path {
-        &self.profile_dir
+    pub fn profiles_dir(&self) -> &Path {
+        &self.profiles_dir
     }
 
     /// Runs one round of CEF's message loop (external message pump, on the main thread).
