@@ -191,7 +191,13 @@ ghostpane serve --listen 0.0.0.0:7777 --public-url http://ghostpane.lan:7777 \
 Without `mcp` or `serve`, ghostpane reads line commands from stdin, for development and scripts
 (`ghostpane --help`).
 
-Planned: recordings, domain allow and deny lists with approval for new domains, a one-shot `fetch` with extraction.
+`--record DIR` (for `serve` and `mcp`) records each run into a new directory under `DIR`: the agent's steps with
+their reasons and outcomes, each tab's page whenever it changes (JPEG, at most twice a second) and the captured
+responses (without bodies). The viewer lists them at `/recordings` and replays them: a timeline to scrub, every step
+marked on it, one click to jump to the page as it was after a step. Recordings stay on the machine.
+
+Planned: domain allow and deny lists with approval for new domains, a request log, a one-shot `fetch` with
+extraction.
 
 ## Roadmap
 

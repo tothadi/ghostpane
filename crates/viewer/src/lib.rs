@@ -7,8 +7,13 @@
 //! when someone is watching. Encoding happens on the viewer's side. What the user does in the page
 //! (mouse, touch, wheel, keys, hand-back) comes back as [`ViewerEvent`]s for the main thread to apply.
 
+mod record;
+
+pub use record::Recorder;
+
 use axum::Router;
-use axum::extract::State;
+use axum::extract::{Path as UrlPath, State};
+use axum::http::{StatusCode, header};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::get;
@@ -16,12 +21,14 @@ use ghostpane_core::{Control, Runtime, TabId};
 use serde_json::{Value, json};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
+use std::path::PathBuf;
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::watch;
 
 const PAGE: &str = include_str!("view.html");
+const REPLAY: &str = include_str!("replay.html");
 /// At most this many frames per second go out.
 const FRAME_INTERVAL: Duration = Duration::from_millis(90);
 const JPEG_QUALITY: u8 = 72;
@@ -33,6 +40,18 @@ pub struct RawFrame {
     /// Device pixels per CSS pixel, rounded: the encoder scales down by this.
     factor: u32,
     bgra: Vec<u8>,
+}
+
+impl RawFrame {
+    /// Copies a painted frame of a page rendered at `scale` device pixels per CSS pixel.
+    fn copy(frame: &ghostpane_core::PaintFrame, scale: f32) -> Self {
+        RawFrame {
+            width: frame.width,
+            height: frame.height,
+            factor: scale.round().max(1.0) as u32,
+            bgra: frame.bgra.clone(),
+        }
+    }
 }
 
 /// The user's input in the viewer, in CSS pixels of the tab's page.
@@ -146,12 +165,7 @@ impl Publisher {
             return;
         }
         let scale = t.page().viewport.get().map_or(1.0, |vp| vp.scale);
-        let raw = RawFrame {
-            width: frame.width,
-            height: frame.height,
-            factor: scale.round().max(1.0) as u32,
-            bgra: frame.bgra.clone(),
-        };
+        let raw = RawFrame::copy(&frame, scale);
         self.frame = Some(key);
         self.frame_at = Instant::now();
         self.hub.frame.send_replace(Some(Arc::new(raw)));
@@ -221,16 +235,143 @@ fn timeline_json(rt: &Runtime) -> Value {
     json!({ "type": "timeline", "actions": actions })
 }
 
-/// The viewer's routes: `/view` and `/view/ws`. Put them behind the server's token.
-pub fn router(hub: Arc<Hub>) -> Router {
+#[derive(Clone)]
+struct AppState {
+    hub: Arc<Hub>,
+    /// Where recordings are written (`--record DIR`), if recording is on.
+    recordings: Option<Arc<PathBuf>>,
+}
+
+/// The viewer's routes: `/view`, `/view/ws` and the recordings (`/recordings/...`). Put them behind the
+/// server's token.
+pub fn router(hub: Arc<Hub>, recordings: Option<PathBuf>) -> Router {
     Router::new()
         .route("/view", get(|| async { Html(PAGE) }))
         .route("/view/ws", get(socket))
-        .with_state(hub)
+        .route("/recordings", get(recording_list))
+        .route("/recordings/{name}", get(replay_page))
+        .route("/recordings/{name}/index.json", get(recording_index))
+        .route("/recordings/{name}/frames/{file}", get(recording_frame))
+        .with_state(AppState { hub, recordings: recordings.map(Arc::new) })
 }
 
-async fn socket(State(hub): State<Arc<Hub>>, ws: WebSocketUpgrade) -> Response {
-    ws.on_upgrade(move |socket| client(hub, socket)).into_response()
+async fn socket(State(app): State<AppState>, ws: WebSocketUpgrade) -> Response {
+    ws.on_upgrade(move |socket| client(app.hub, socket)).into_response()
+}
+
+/// The recordings, newest first, as a small HTML page.
+async fn recording_list(State(app): State<AppState>) -> Response {
+    let Some(dir) = app.recordings else {
+        return Html(list_page("Recording is off. Start ghostpane with <code>--record DIR</code>.", &[])).into_response();
+    };
+    let entries = tokio::task::spawn_blocking(move || {
+        let mut names: Vec<String> = fs_names(&dir).into_iter().filter(|n| record::valid_name(n)).collect();
+        names.sort_unstable_by(|a, b| b.cmp(a));
+        names
+            .into_iter()
+            .map(|name| {
+                let d = dir.join(&name);
+                let actions = std::fs::read_to_string(d.join("actions.jsonl")).map_or(0, |t| t.lines().count());
+                let frames = fs_names(&d.join("frames")).len();
+                (name, actions, frames)
+            })
+            .collect::<Vec<_>>()
+    })
+    .await
+    .unwrap_or_default();
+    let note = if entries.is_empty() { "No recordings yet." } else { "" };
+    Html(list_page(note, &entries)).into_response()
+}
+
+fn list_page(note: &str, entries: &[(String, usize, usize)]) -> String {
+    let rows: String = entries
+        .iter()
+        .map(|(name, actions, frames)| {
+            format!(
+                "<a class=\"rec\" href=\"/recordings/{name}\"><span>{}</span><span class=\"meta\">{actions} actions · {frames} frames</span></a>",
+                name.replacen('T', " ", 1).replace('Z', " UTC")
+            )
+        })
+        .collect();
+    format!(
+        r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Recordings – ghostpane</title><style>
+body {{ margin: 0; background: #16191d; color: #e6e8eb; font: 13px/1.4 system-ui, -apple-system, sans-serif; }}
+header {{ height: 36px; display: flex; align-items: center; gap: 12px; padding: 0 16px; border-bottom: 1px solid rgba(255,255,255,.07); }}
+a {{ color: inherit; text-decoration: none; }} header a {{ color: #a3aab3; }} header a:hover {{ color: #e6e8eb; }}
+main {{ max-width: 720px; margin: 24px auto; padding: 0 16px; }}
+.rec {{ display: flex; justify-content: space-between; padding: 10px 12px; border-radius: 8px; }}
+.rec:hover {{ background: #22262b; }} .meta, p {{ color: #6f7781; font-family: ui-monospace, Menlo, monospace; font-size: 12px; }}
+code {{ color: #a3aab3; }}
+</style></head><body><header><a href="/view">Live view</a><span>Recordings</span></header>
+<main>{rows}<p>{note}</p></main></body></html>"#
+    )
+}
+
+fn fs_names(dir: &std::path::Path) -> Vec<String> {
+    std::fs::read_dir(dir)
+        .map(|it| it.filter_map(|e| e.ok()?.file_name().into_string().ok()).collect())
+        .unwrap_or_default()
+}
+
+/// The recording's directory, if `name` is a valid recording name and exists.
+fn recording_dir(app: &AppState, name: &str) -> Option<PathBuf> {
+    let dir = app.recordings.as_ref()?.join(name);
+    (record::valid_name(name) && dir.is_dir()).then_some(dir)
+}
+
+async fn replay_page(State(app): State<AppState>, UrlPath(name): UrlPath<String>) -> Response {
+    match recording_dir(&app, &name) {
+        Some(_) => Html(REPLAY).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+/// Everything the player needs but the images: frames (time, tab, file), actions, responses.
+async fn recording_index(State(app): State<AppState>, UrlPath(name): UrlPath<String>) -> Response {
+    let Some(dir) = recording_dir(&app, &name) else { return StatusCode::NOT_FOUND.into_response() };
+    let index = tokio::task::spawn_blocking(move || {
+        let mut frames: Vec<(u64, TabId, String)> = fs_names(&dir.join("frames"))
+            .into_iter()
+            .filter(|f| record::valid_frame(f))
+            .filter_map(|f| {
+                let (t, tab) = f.trim_end_matches(".jpg").split_once("-t")?;
+                Some((t.parse().ok()?, tab.parse().ok()?, f))
+            })
+            .collect();
+        frames.sort();
+        let lines = |file: &str| -> Vec<Value> {
+            std::fs::read_to_string(dir.join(file))
+                .unwrap_or_default()
+                .lines()
+                .filter_map(|l| serde_json::from_str(l).ok())
+                .collect()
+        };
+        let meta: Value = std::fs::read_to_string(dir.join("meta.json"))
+            .ok()
+            .and_then(|m| serde_json::from_str(&m).ok())
+            .unwrap_or_default();
+        json!({
+            "meta": meta,
+            "frames": frames.iter().map(|(t, tab, f)| json!([t, tab, f])).collect::<Vec<_>>(),
+            "actions": lines("actions.jsonl"),
+            "network": lines("network.jsonl"),
+        })
+    })
+    .await
+    .unwrap_or_default();
+    ([(header::CONTENT_TYPE, "application/json")], index.to_string()).into_response()
+}
+
+async fn recording_frame(State(app): State<AppState>, UrlPath((name, file)): UrlPath<(String, String)>) -> Response {
+    let Some(dir) = recording_dir(&app, &name) else { return StatusCode::NOT_FOUND.into_response() };
+    if !record::valid_frame(&file) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    match tokio::task::spawn_blocking(move || std::fs::read(dir.join("frames").join(file))).await {
+        Ok(Ok(bytes)) => ([(header::CONTENT_TYPE, "image/jpeg")], bytes).into_response(),
+        _ => StatusCode::NOT_FOUND.into_response(),
+    }
 }
 
 async fn client(hub: Arc<Hub>, mut socket: WebSocket) {

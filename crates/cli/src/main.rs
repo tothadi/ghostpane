@@ -33,6 +33,7 @@ const USAGE: &str = "usage: ghostpane mcp [--show] [--profile NAME] [--profiles 
        ghostpane serve [--listen ADDR] [--token-file PATH] [--show] [--profile NAME] [--profiles DIR] [--size WxH]
        ghostpane view [--profiles DIR]
        (serve, mcp --viewer: [--public-url URL] [--notify-webhook URL [--notify-template JSON]])
+       (serve, mcp: [--record DIR])
        ghostpane [--show] [--profile NAME] [--profiles DIR] [--size WxH] [URL]
 
 `ghostpane mcp` serves the browser tools over MCP on stdin/stdout (profile default: mcp).
@@ -44,6 +45,8 @@ a loopback address. The same server has the remote viewer at http://ADDR/view (t
 On `handoff`, ghostpane POSTs JSON to --notify-webhook (event, message, url, tab), or --notify-template with
 {message}, {url} and {tab} filled in (e.g. a Telegram sendMessage body). The link is --public-url (the viewer's
 address as the user's devices reach it) or the listen address.
+--record DIR records the agent's steps, the pages (frames when they change) and the responses into a new directory
+under DIR; the viewer replays them at /recordings.
 Profiles live in DIR (default: $GHOSTPANE_PROFILES, else ./profiles).
 
 Commands on stdin, one per line (coordinates in CSS pixels, for the active tab):
@@ -86,6 +89,7 @@ struct Options {
     public_url: Option<String>,
     notify_webhook: Option<String>,
     notify_template: Option<String>,
+    record: Option<PathBuf>,
     profiles: Option<PathBuf>,
     url: String,
     show: bool,
@@ -103,6 +107,7 @@ impl Options {
             public_url: None,
             notify_webhook: None,
             notify_template: None,
+            record: None,
             profiles: std::env::var_os("GHOSTPANE_PROFILES").map(PathBuf::from),
             url: "about:blank".into(),
             show: false,
@@ -127,6 +132,7 @@ impl Options {
                     opts.listen = v.parse().map_err(|_| format!("bad address {v}"))?;
                 }
                 "--token-file" => opts.token_file = Some(it.next().ok_or("--token-file needs a path")?.into()),
+                "--record" => opts.record = Some(it.next().ok_or("--record needs a directory")?.into()),
                 "--public-url" => opts.public_url = Some(it.next().ok_or("--public-url needs a URL")?),
                 "--notify-webhook" => opts.notify_webhook = Some(it.next().ok_or("--notify-webhook needs a URL")?),
                 "--notify-template" => {
@@ -350,6 +356,22 @@ fn run_mcp(
 ) -> ExitCode {
     let (bridge, calls) = bridge::channel();
     let hub = viewer::Hub::new();
+    let record_dir = opts.record.as_ref().map(|d| std::env::current_dir().map(|cwd| cwd.join(d)).unwrap_or(d.clone()));
+    let recorder = match &record_dir {
+        Some(dir) => match viewer::Recorder::start(dir, &opts.profile) {
+            Ok(recorder) => {
+                eprintln!("recording into {}", recorder.dir().display());
+                Some(recorder)
+            }
+            Err(e) => {
+                eprintln!("cannot record into {}: {e}", dir.display());
+                drop(runtime);
+                engine.shutdown();
+                return ExitCode::FAILURE;
+            }
+        },
+        None => None,
+    };
     let auth = if token.is_some() { "token required" } else { "no token" };
     let mut serving = None;
     let mut viewer_link = None;
@@ -363,7 +385,7 @@ fn run_mcp(
     };
     if let Some(mut http) = http {
         let mcp = http.mcp;
-        http.extra = Some(viewer::router(hub.clone()));
+        http.extra = Some(viewer::router(hub.clone(), record_dir.clone()));
         match ghostpane_mcp::spawn_http_server(bridge, http) {
             Ok(addr) => {
                 if mcp {
@@ -398,6 +420,7 @@ fn run_mcp(
         viewer: viewer::Publisher::new(hub),
         has_viewer: viewer_link.is_some(),
         notifier,
+        recorder,
         shown_tab: None,
         show_requested: opts.show,
         size: opts.size,
@@ -421,6 +444,8 @@ struct McpApp {
     /// The remote viewer is served: a handoff works without a display.
     has_viewer: bool,
     notifier: Option<notify::Notifier>,
+    /// `--record`: the agent's steps, frames and responses on disk.
+    recorder: Option<viewer::Recorder>,
     /// The tab the window shows.
     shown_tab: Option<TabId>,
     /// `--show`: open the window with the first tab.
@@ -442,6 +467,9 @@ impl McpApp {
         }
         self.viewer.publish(&self.host.runtime, self.shown_tab);
         self.apply_viewer_events();
+        if let Some(recorder) = self.recorder.as_mut() {
+            recorder.record(&self.host.runtime);
+        }
         // The shown tab went away: follow the newest one.
         if self.shown_tab.is_some_and(|t| self.host.runtime.tab(t).is_err()) {
             self.shown_tab = self.host.runtime.tabs().last().map(|t| t.id);

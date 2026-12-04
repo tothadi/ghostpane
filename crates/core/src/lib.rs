@@ -8,6 +8,7 @@
 mod ops;
 mod snapshot;
 
+pub use ghostpane_engine::browser::PaintFrame;
 pub use ops::{OpId, OpOutput};
 
 
