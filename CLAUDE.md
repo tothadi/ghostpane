@@ -9,7 +9,8 @@ network store, isolated-world eval; end-to-end run in `examples/sofascore/`. M0 
 in `bench/`; Windows is moved to M4. M2 (window UI): native `<select>` popups, an overlay with the agent's pointer,
 clicks and target, a tab strip, the agent's timeline (MCP tools take an optional `reason`), takeover and hand-back,
 and the `handoff` tool. M3 in progress: MCP over HTTP (`ghostpane serve`), the remote viewer with takeover,
-`handoff` without a display, webhook notifications; next recordings, then domain rules and a request log.
+`handoff` without a display, webhook notifications, recording and replay (`--record DIR`); next domain rules and a
+request log.
 
 ## Working with developers
 
@@ -133,6 +134,10 @@ and the `handoff` tool. M3 in progress: MCP over HTTP (`ghostpane serve`), the r
   main thread takes them from `Publisher::events` and applies them like the window's input (`send_user_step`,
   `user_takes_control`). Touch: a tap clicks, a drag scrolls. Wheel `dy` arrives in browser terms (down positive) and
   is negated for CEF. Without a display, `handoff` needs the viewer (`serve` or `mcp --viewer`).
+* Recording (`crates/viewer/src/record.rs`): one directory per run (`meta.json`, `actions.jsonl`, `network.jsonl`,
+  `frames/<ms>-t<tab>.jpg`). The main thread copies frames into a bounded queue (8) and skips a frame when it's
+  full; a writer thread encodes and writes. Frames don't carry the overlay. The replay routes accept only names and
+  frame files the recorder makes (`valid_name`, `valid_frame`), so paths can't leave the recordings directory.
 * HTTP auth: bearer header, `ghostpane_token` cookie or `?token=`; a query token gets the cookie set (HttpOnly,
   SameSite=Strict, 30 days) when the token is cookie-safe, so notification links can leave the token out.
 * SIGTERM and Ctrl-C reach Chromium's own handler too (tokio chains to it), which ends the process after a clean
