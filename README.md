@@ -13,10 +13,12 @@ It doesn't remote-control an installed Chrome. It's its own application, written
 what the agent is doing, you open a pane and watch live: which pages it opens, where it clicks, what it types and why.
 You can take over at any moment and hand control back.
 
-> **Status: M1 done, early.** On macOS and Linux (also without a display server) ghostpane runs as an MCP server for
+> **Status: M2 done, early.** On macOS and Linux (also without a display server) ghostpane runs as an MCP server for
 > agents: off-screen tabs in persistent profiles, page snapshots with references, trusted human-like input, the
-> page's own JSON responses, isolated-world scripts, and a live window that opens and closes without restarting. The
-> window UI (overlay, timeline, takeover), the remote viewer and release builds are next (see [Roadmap](#roadmap)).
+> page's own JSON responses, isolated-world scripts. A window opens and closes on running sessions without
+> restarting them: it shows the agent's pointer and clicks, a timeline of its steps, and lets you take over and hand
+> back; the agent can hand a step to you (`handoff`). The remote viewer and release builds are next (see
+> [Roadmap](#roadmap)).
 > See [examples/sofascore](examples/sofascore/) for an agent run end to end.
 
 ## Why
@@ -148,12 +150,17 @@ claude mcp add --scope local ghostpane -- \
 
 `ghostpane mcp [--show] [--profile NAME] [--profiles DIR]` serves the tools over stdio: `open`, `goto`, `snapshot`,
 `click`, `type`, `press`, `scroll`, `wait_for`, `network_list`, `network_get`, `page_fetch`, `eval`, `screenshot`,
-`tabs`, `close`, `show`, `hide`. Profiles (cookies, storage) persist in the profiles directory; one ghostpane process
+`tabs`, `close`, `show`, `hide`, `handoff`. Profiles (cookies, storage) persist in the profiles directory; one ghostpane process
 per directory.
 
 Actions take an optional `reason` ("Decline cookies"). The window (`show`) has the open tabs on top and the agent's
 timeline on the right: each step with its reason, the element it acted on and whether it failed. Over the page, the
 agent's pointer, its clicks and the element it aims at are drawn by ghostpane, never into the page.
+
+Clicking, scrolling or typing on the page in the window takes over: the agent's actions wait (up to a minute) until
+you press "Hand back to agent" or close the window; reading tools keep working. With `handoff` the agent asks you for
+a step only you can do, such as a CAPTCHA or a login code: the window opens with its message, and the call returns
+when you hand back.
 
 Without `mcp`, ghostpane reads line commands from stdin, for development and scripts (`ghostpane --help`).
 
@@ -165,7 +172,7 @@ Planned: attaching a window to a session from the command line, a one-shot `fetc
 |---|---|
 | **M0** Spike and benchmark | Minimal Rust and CEF app on macOS: load a page, show it in a window, click and type, capture a JSON response. Benchmark against JavaScript-heavy and bot-protected sites (the six above, sofascore, Cloudflare and DataDome pages), hidden and shown, compared with stock Chrome; fingerprint checks; Linux (headless and with a window). Decides whether a custom CEF build is needed. |
 | **M1** Core and MCP (stdio) ✅ | Sessions, tabs, profiles, input, network store, snapshots with references, action results, in-page fetch. End-to-end example: sofascore player statistics as JSON. |
-| **M2** Window UI | Show and hide on running sessions, overlay, action timeline, takeover and hand-back. |
+| **M2** Window UI ✅ | Show and hide on running sessions, overlay, action timeline, takeover and hand-back. |
 | **M3** Remote viewer and MCP over HTTP | Live view for headless servers, recording and replay, handoff notifications. |
 | **M4** Packaging and CI | Builds for all three platforms (Windows first tested here), signed macOS bundle, Linux server variant (rpath, `.desktop` file and icon), CEF update workflow, release binaries of the standard variant, tested instructions and patches for the codecs build. |
 

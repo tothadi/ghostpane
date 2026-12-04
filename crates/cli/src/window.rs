@@ -108,6 +108,7 @@ impl WindowHost {
                     self.follow(runtime, *tab);
                 }
                 UiAction::ShowTab(_) => {}
+                UiAction::HandBack => runtime.hand_back(),
             }
         }
         // The timeline was opened or closed: the page area changed.
@@ -142,7 +143,7 @@ impl WindowHost {
         let model = Model {
             frame: frame.as_deref(),
             marks: shown.map(|t| t.marks()),
-            chrome: Chrome { tabs: &tabs, shown: tab, timeline: runtime.timeline() },
+            chrome: Chrome { tabs: &tabs, shown: tab, timeline: runtime.timeline(), control: runtime.control() },
         };
         let rendered = view.render(gpu, &model);
 
@@ -161,8 +162,9 @@ impl WindowHost {
 
         match event {
             WindowEvent::CloseRequested => {
-                // Closing the window only hides the session.
+                // Closing the window only hides the session, and gives control back to the agent.
                 self.view = None;
+                runtime.hand_back();
                 return true;
             }
             WindowEvent::RedrawRequested => self.redraw(runtime, tab),
@@ -186,6 +188,8 @@ impl WindowHost {
             WindowEvent::CursorLeft { .. } => self.user_cursor = None,
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
                 let Some((x, y)) = self.user_cursor else { return false };
+                // Acting on the page takes control from the agent.
+                runtime.user_takes_control();
                 let step = match state {
                     ElementState::Pressed => input::Step::MouseDown { x, y },
                     ElementState::Released => input::Step::MouseUp { x, y },
@@ -194,6 +198,7 @@ impl WindowHost {
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 let Some((x, y)) = self.user_cursor else { return false };
+                runtime.user_takes_control();
                 let (dx, dy) = match delta {
                     MouseScrollDelta::LineDelta(x, y) => ((x * 40.0) as i32, (y * 40.0) as i32),
                     MouseScrollDelta::PixelDelta(p) => {
@@ -217,6 +222,7 @@ impl WindowHost {
                     _ => event.text.as_ref().map(|t| t.chars().flat_map(input::char_key_events).collect()),
                 };
                 if let (Some(events), Some(tab)) = (events, tab) {
+                    runtime.user_takes_control();
                     let _ = runtime.send_keys_now(tab, events);
                 }
             }

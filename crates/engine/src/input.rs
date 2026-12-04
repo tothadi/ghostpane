@@ -55,6 +55,10 @@ pub struct Scheduler {
     /// Where the (agent's) mouse is after all queued steps.
     mouse: (i32, i32),
     rng: u64,
+    /// Sent presses not yet released (mouse button position, key-down events), so that
+    /// [`Scheduler::cancel`] can release them.
+    button_down: Option<(i32, i32)>,
+    keys_down: Vec<KeyEvent>,
 }
 
 impl Default for Scheduler {
@@ -73,6 +77,8 @@ impl Scheduler {
             queue: VecDeque::new(),
             mouse: (40, 40),
             rng: seed | 1,
+            button_down: None,
+            keys_down: Vec::new(),
         }
     }
 
@@ -84,9 +90,33 @@ impl Scheduler {
     pub fn due(&mut self, now: Instant) -> Vec<Step> {
         let mut out = Vec::new();
         while self.queue.front().is_some_and(|(at, _)| *at <= now) {
-            out.push(self.queue.pop_front().unwrap().1);
+            let step = self.queue.pop_front().unwrap().1;
+            match &step {
+                Step::MouseDown { x, y } => self.button_down = Some((*x, *y)),
+                Step::MouseUp { .. } => self.button_down = None,
+                Step::Key(ev) if ev.type_ == KeyEventType::RAWKEYDOWN => self.keys_down.push(ev.clone()),
+                Step::Key(ev) if ev.type_ == KeyEventType::KEYUP => {
+                    self.keys_down.retain(|d| d.windows_key_code != ev.windows_key_code)
+                }
+                _ => {}
+            }
+            out.push(step);
         }
         out
+    }
+
+    /// Drops all queued steps (the user took over) and releases what is still pressed, so the page
+    /// doesn't see a button or key held forever.
+    pub fn cancel(&mut self) {
+        self.queue.clear();
+        let now = Instant::now();
+        if let Some((x, y)) = self.button_down.take() {
+            self.queue.push_back((now, Step::MouseUp { x, y }));
+        }
+        for mut ev in std::mem::take(&mut self.keys_down) {
+            ev.type_ = KeyEventType::KEYUP;
+            self.queue.push_back((now, Step::Key(ev)));
+        }
     }
 
     /// Mouse position of a user's own input during takeover, so the next agent path starts there.

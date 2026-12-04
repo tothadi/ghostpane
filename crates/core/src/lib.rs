@@ -75,6 +75,22 @@ pub struct AgentMarks {
     pub seq: u64,
 }
 
+/// Who drives the browser. The user takes over by clicking, scrolling or typing on the page in the
+/// window, or the agent hands over (`handoff`); the agent's input and navigation wait meanwhile.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Control {
+    #[default]
+    Agent,
+    User {
+        since: Instant,
+        /// The agent's request when it handed over, e.g. "Solve the CAPTCHA, then hand back".
+        request: Option<String>,
+    },
+}
+
+/// Error of agent actions while the user has control.
+pub const USER_IN_CONTROL: &str = "the user has control of the browser (they took over in the window)";
+
 /// One step of the agent's work, as the user sees it in the window's timeline.
 #[derive(Clone, Debug)]
 pub struct Action {
@@ -156,8 +172,9 @@ pub struct Runtime {
     done: Vec<Event>,
     timeline: Vec<Action>,
     next_action: u64,
-    /// Changes with every change of the timeline.
+    /// Changes with every change of the timeline or of `control`.
     timeline_seq: u64,
+    control: Control,
 }
 
 impl Runtime {
@@ -180,11 +197,62 @@ impl Runtime {
             timeline: Vec::new(),
             next_action: 1,
             timeline_seq: 0,
+            control: Control::Agent,
         }
     }
 
     pub fn display(&self) -> Display {
         self.display
+    }
+
+    // --- control -----------------------------------------------------------------------------
+
+    pub fn control(&self) -> &Control {
+        &self.control
+    }
+
+    /// The user acted on the page in the window: the agent pauses. Its queued input is dropped.
+    pub fn user_takes_control(&mut self) {
+        if self.control == Control::Agent {
+            self.give_to_user(None);
+            self.log_user("took over");
+        }
+    }
+
+    /// The agent hands the browser to the user with a request (shown in the window).
+    pub fn hand_over(&mut self, request: String) {
+        self.give_to_user(Some(request));
+    }
+
+    /// Control goes back to the agent (the user's button, the window closed, or a handoff timed out).
+    pub fn hand_back(&mut self) {
+        if self.control != Control::Agent {
+            self.control = Control::Agent;
+            self.timeline_seq += 1;
+            self.log_user("handed back");
+        }
+    }
+
+    fn give_to_user(&mut self, request: Option<String>) {
+        for t in self.tabs.values_mut() {
+            t.sched.cancel();
+            t.marks.pointer = None;
+            t.marks.seq += 1;
+        }
+        self.control = Control::User { since: Instant::now(), request };
+        self.timeline_seq += 1;
+    }
+
+    fn log_user(&mut self, what: &str) {
+        let id = self.begin_action(None, "user", what, None, None);
+        self.end_action(id, Ok(()));
+    }
+
+    fn agent_may_act(&self) -> Result<(), String> {
+        match self.control {
+            Control::Agent => Ok(()),
+            Control::User { .. } => Err(USER_IN_CONTROL.into()),
+        }
     }
 
     // --- timeline ----------------------------------------------------------------------------
@@ -379,6 +447,7 @@ impl Runtime {
     }
 
     pub fn goto(&mut self, tab: TabId, url: &str) -> Result<(), String> {
+        self.agent_may_act()?;
         let t = self.tab(tab)?;
         let frame = t.browser.main_frame().ok_or("no main frame")?;
         t.page.nav_pending.set(true);
@@ -424,27 +493,32 @@ impl Runtime {
 
     /// Human-like mouse path to (x, y) and a click there (CSS pixels).
     pub fn click(&mut self, tab: TabId, x: i32, y: i32) -> Result<(), String> {
+        self.agent_may_act()?;
         self.tab_mut(tab)?.sched.click(x, y);
         Ok(())
     }
 
     pub fn move_to(&mut self, tab: TabId, x: i32, y: i32) -> Result<(), String> {
+        self.agent_may_act()?;
         self.tab_mut(tab)?.sched.move_to(x, y);
         Ok(())
     }
 
     pub fn type_text(&mut self, tab: TabId, text: &str) -> Result<(), String> {
+        self.agent_may_act()?;
         self.tab_mut(tab)?.sched.type_text(text);
         Ok(())
     }
 
     /// Presses a named key (enter, tab, escape, arrows, ...).
     pub fn press(&mut self, tab: TabId, key: &str) -> Result<(), String> {
+        self.agent_may_act()?;
         if self.tab_mut(tab)?.sched.press(key) { Ok(()) } else { Err(format!("unknown key {key}")) }
     }
 
     /// Wheel scroll at the mouse position; positive `dy` scrolls up (CEF's convention).
     pub fn scroll(&mut self, tab: TabId, dx: i32, dy: i32) -> Result<(), String> {
+        self.agent_may_act()?;
         self.tab_mut(tab)?.sched.scroll(dx, dy);
         Ok(())
     }

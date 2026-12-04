@@ -2,7 +2,7 @@
 
 use crate::bridge::{Reply, Request};
 use base64::Engine as _;
-use ghostpane_core::{Event, OpId, OpOutput, Runtime, SessionId, TabId};
+use ghostpane_core::{Control, Event, OpId, OpOutput, Runtime, SessionId, TabId};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -46,7 +46,7 @@ impl Host {
 
     pub fn handle(&mut self, request: Request) -> Handled {
         match request {
-            Request::Show { .. } | Request::Hide => Handled::Window(request),
+            Request::Show { .. } | Request::Hide | Request::Handoff { .. } => Handled::Window(request),
             Request::Shutdown => Handled::Shutdown,
             other => Handled::Reply(self.reply(other)),
         }
@@ -167,7 +167,17 @@ impl Host {
                 rt.end_action(id, error.map_or(Ok(()), Err));
                 Ok(Value::Null)
             }
-            Request::Show { .. } | Request::Hide | Request::Shutdown => Err("not handled here".into()),
+            Request::Control => Ok(match rt.control() {
+                Control::Agent => json!({ "agent": true }),
+                Control::User { request, .. } => json!({ "agent": false, "request": request }),
+            }),
+            Request::HandBack => {
+                rt.hand_back();
+                Ok(Value::Null)
+            }
+            Request::Show { .. } | Request::Hide | Request::Handoff { .. } | Request::Shutdown => {
+                Err("not handled here".into())
+            }
         }
     }
 }
