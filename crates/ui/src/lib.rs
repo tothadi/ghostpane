@@ -191,6 +191,11 @@ impl View {
         }
     }
 
+    /// Forgets the uploaded frame, e.g. when the view switches to another tab.
+    pub fn invalidate(&mut self) {
+        self.uploaded_seq = u64::MAX;
+    }
+
     pub fn needs_upload(&self, frame: &PaintFrame) -> bool {
         frame.seq != self.uploaded_seq
     }

@@ -19,6 +19,6 @@ resources_path = "../../packaging/macos-bundle/resources"
 
 [dependencies]
 ghostpane-engine.workspace = true
+ghostpane-core.workspace = true
 ghostpane-ui.workspace = true
 winit.workspace = true
-png.workspace = true

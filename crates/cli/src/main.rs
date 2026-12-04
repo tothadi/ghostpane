@@ -1,20 +1,20 @@
-//! ghostpane: one off-screen CEF browser, driven by line commands on stdin, with an optional
-//! window that can be opened and closed without touching the session.
+//! ghostpane: off-screen CEF browsers driven by line commands on stdin, with an optional window that
+//! can be opened and closed without touching the session.
 //!
-//! The same binary is the CEF subprocess entry point (renderer, GPU, utility helpers).
+//! One session (profile) per process here; tabs can be opened, switched and closed. The window shows
+//! the active tab. The same binary is the CEF subprocess entry point (renderer, GPU, utility helpers).
 
-use ghostpane_engine::browser::{self, NetStore, PageState, Viewport};
-use ghostpane_engine::cef::*;
-use ghostpane_engine::display::Display;
-use ghostpane_engine::input::{self, Scheduler};
+use ghostpane_core::{Runtime, SessionId, TabId};
 use ghostpane_engine::Engine;
+use ghostpane_engine::browser::{EngineEvent, Viewport};
+use ghostpane_engine::cef::{ImplBrowserHost, PaintElementType};
+use ghostpane_engine::input;
 use ghostpane_ui::{Gpu, View};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::mpsc::Receiver;
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
@@ -25,9 +25,10 @@ use winit::window::{Window, WindowId};
 
 const USAGE: &str = "usage: ghostpane [--show] [--profile NAME] [--size WxH] [URL]
 
-Commands on stdin, one per line (coordinates in CSS pixels):
+Commands on stdin, one per line (coordinates in CSS pixels, for the active tab):
   goto URL | show | hide | click X Y | move X Y | type TEXT | press KEY | scroll DY [DX]
-  wait MS | wait-load | wait-input | shot PATH | net | net-get ID [PATH] | quit";
+  wait MS | wait-load | wait-input | shot PATH | net | net-get ID [PATH]
+  tab-new [URL] | tab ID | tabs | tab-close [ID] | quit";
 
 fn main() -> ExitCode {
     if ghostpane_engine::is_subprocess() {
@@ -70,34 +71,36 @@ impl Options {
                         h.parse().map_err(|_| "bad height")?,
                     );
                 }
-                "-h" | "--help" => return Err("ghostpane M0 spike".into()),
+                "-h" | "--help" => return Err("ghostpane".into()),
                 s if s.starts_with('-') => return Err(format!("unknown option {s}")),
                 s => opts.url = s.to_string(),
             }
-        }
-        if opts.profile.contains(['/', '\\']) || opts.profile.starts_with('.') {
-            return Err("profile name must be a plain name".into());
         }
         Ok(opts)
     }
 }
 
 fn run_browser(opts: Options) -> ExitCode {
-    let profile_dir = std::env::current_dir()
-        .expect("no cwd")
-        .join("profiles")
-        .join(&opts.profile);
-    let engine = match Engine::start(&profile_dir) {
+    let profiles_dir = std::env::current_dir().expect("no cwd").join("profiles");
+    let engine = match Engine::start(&profiles_dir) {
         Ok(engine) => engine,
         Err(e) => {
             eprintln!("{e}");
             return ExitCode::FAILURE;
         }
     };
-    eprintln!("profile: {}", engine.profile_dir().display());
+    let mut runtime = Runtime::new(engine.profiles_dir());
+    let session = match runtime.open_session(&opts.profile) {
+        Ok(session) => session,
+        Err(e) => {
+            eprintln!("{e}");
+            engine.shutdown();
+            return ExitCode::FAILURE;
+        }
+    };
+    eprintln!("profile: {}", engine.profiles_dir().join(&opts.profile).display());
 
-    let rx = spawn_stdin_reader();
-    let mut controller = Controller::new(opts, rx);
+    let mut controller = Controller::new(opts, runtime, session, spawn_stdin_reader());
     // Without a display server (e.g. a Linux server) there is no event loop: the session runs the
     // same way, only `show` is unavailable.
     let mut event_loop = match EventLoop::new() {
@@ -111,9 +114,7 @@ fn run_browser(opts: Options) -> ExitCode {
         engine.do_work();
         match event_loop.as_mut() {
             Some(event_loop) => {
-                if let PumpStatus::Exit(_) =
-                    event_loop.pump_app_events(Some(Duration::ZERO), &mut controller)
-                {
+                if let PumpStatus::Exit(_) = event_loop.pump_app_events(Some(Duration::ZERO), &mut controller) {
                     break;
                 }
             }
@@ -124,6 +125,7 @@ fn run_browser(opts: Options) -> ExitCode {
         }
         std::thread::sleep(Duration::from_millis(8));
     }
+    drop(controller);
     engine.shutdown();
     ExitCode::SUCCESS
 }
@@ -142,7 +144,7 @@ fn spawn_stdin_reader() -> Receiver<String> {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Controller: commands, input scheduling and the optional window
+// Commands
 
 enum Command {
     Goto(String),
@@ -159,6 +161,10 @@ enum Command {
     Shot(PathBuf),
     Net,
     NetGet(usize, Option<PathBuf>),
+    TabNew(String),
+    Tab(TabId),
+    Tabs,
+    TabClose(Option<TabId>),
     Quit,
 }
 
@@ -181,6 +187,7 @@ fn parse_command(line: &str) -> Result<Option<Command>, String> {
             Ok(v)
         }
     };
+    let id = || -> Result<TabId, String> { rest.parse().map_err(|_| format!("{cmd}: expected a tab id")) };
     Ok(Some(match cmd {
         "goto" if !rest.is_empty() => Command::Goto(rest.into()),
         "show" => Command::Show,
@@ -212,25 +219,46 @@ fn parse_command(line: &str) -> Result<Option<Command>, String> {
                 .ok_or("net-get: expected an id")?;
             Command::NetGet(id, parts.next().map(PathBuf::from))
         }
+        "tab-new" => Command::TabNew(if rest.is_empty() { "about:blank".into() } else { rest.into() }),
+        "tab" => Command::Tab(id()?),
+        "tabs" => Command::Tabs,
+        "tab-close" => Command::TabClose(if rest.is_empty() { None } else { Some(id()?) }),
         "quit" => Command::Quit,
         _ => return Err(format!("unknown command: {line}")),
     }))
 }
 
+fn print_event(event: &EngineEvent) {
+    match event {
+        EngineEvent::Loading { tab, loading } => println!("event loading={loading} tab={tab}"),
+        EngineEvent::LoadEnd { tab, status, url } => println!("event load-end tab={tab} status={status} url={url}"),
+        EngineEvent::LoadError { tab, code, text, url } => {
+            println!("event load-error tab={tab} code={code} text={text} url={url}")
+        }
+        EngineEvent::Captured { id, kind, status, bytes, url, .. } => {
+            println!("event {} id={id} status={status} bytes={bytes} url={url}", kind.as_str())
+        }
+        EngineEvent::CaptureFailed { tab, url } => println!("event capture-failed tab={tab} url={url}"),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Controller: commands for the active tab, waits, and the optional window
+
 enum Block {
     Until(Instant),
-    Load { since: Instant },
-    Input,
+    Load { tab: TabId, since: Instant },
+    Input(TabId),
 }
 
 struct Controller {
     opts: Options,
+    runtime: Runtime,
+    session: SessionId,
+    /// The tab commands and the window apply to; `None` until the first tab exists.
+    active: Option<TabId>,
+    started: bool,
     rx: Receiver<String>,
-    page: Rc<PageState>,
-    display: Display,
-    net: NetStore,
-    browser: Option<Browser>,
-    sched: Scheduler,
     commands: VecDeque<Command>,
     block: Option<Block>,
     gpu: Option<Gpu>,
@@ -241,27 +269,18 @@ struct Controller {
 }
 
 impl Controller {
-    fn new(opts: Options, rx: Receiver<String>) -> Self {
-        let page = Rc::new(PageState::default());
-        let display = Display::main();
-        page.viewport.set(Some(Viewport {
-            width: opts.size.0,
-            height: opts.size.1,
-            scale: display.scale,
-        }));
-        page.nav_pending.set(true);
+    fn new(opts: Options, runtime: Runtime, session: SessionId, rx: Receiver<String>) -> Self {
         let mut commands = VecDeque::new();
         if opts.show {
             commands.push_back(Command::Show);
         }
         Self {
             opts,
+            runtime,
+            session,
+            active: None,
+            started: false,
             rx,
-            page,
-            display,
-            net: Arc::new(Mutex::new(Vec::new())),
-            browser: None,
-            sched: Scheduler::new(),
             commands,
             block: None,
             gpu: None,
@@ -271,25 +290,41 @@ impl Controller {
         }
     }
 
-    fn host(&self) -> Option<BrowserHost> {
-        self.browser.as_ref().and_then(|b| b.host())
-    }
-
     fn finished(&self) -> bool {
         self.quitting
-            .is_some_and(|t| self.page.closed.get() || t.elapsed() > Duration::from_secs(3))
+            .is_some_and(|t| self.runtime.all_closed() || t.elapsed() > Duration::from_secs(3))
     }
 
-    fn create_browser(&mut self) {
-        let browser =
-            browser::create_browser(&self.opts.url, self.page.clone(), self.display, self.net.clone());
-        let Some(browser) = browser else {
-            eprintln!("cannot create browser");
-            self.quitting = Some(Instant::now());
-            return;
-        };
-        self.browser = Some(browser);
-        println!("event browser-created");
+    fn open_tab(&mut self, url: &str) -> Result<TabId, String> {
+        let tab = self.runtime.open_tab(self.session, url, self.opts.size)?;
+        self.activate(Some(tab));
+        Ok(tab)
+    }
+
+    /// Makes `tab` the active one: the window, if shown, follows it.
+    fn activate(&mut self, tab: Option<TabId>) {
+        self.active = tab;
+        let Some(view) = self.view.as_mut() else { return };
+        view.invalidate();
+        let scale = view.window.scale_factor() as f32;
+        if let Some(tab) = tab {
+            self.fit_to_window(tab, scale);
+        }
+    }
+
+    /// Gives the tab the window's size and scale, so its frames map 1:1 onto the window's pixels.
+    fn fit_to_window(&mut self, tab: TabId, scale: f32) {
+        let Some(view) = self.view.as_ref() else { return };
+        let logical = view.window.inner_size().to_logical::<f64>(scale as f64);
+        if logical.width >= 1.0 && logical.height >= 1.0 {
+            let vp = Viewport { width: logical.width as u32, height: logical.height as u32, scale };
+            let _ = self.runtime.set_viewport(tab, vp);
+        }
+        if let Ok(t) = self.runtime.tab(tab)
+            && let Some(host) = t.host()
+        {
+            host.invalidate(PaintElementType::VIEW);
+        }
     }
 
     fn poll_stdin(&mut self) {
@@ -306,12 +341,9 @@ impl Controller {
         let done = match &self.block {
             None => return false,
             Some(Block::Until(t)) => Instant::now() >= *t,
-            Some(Block::Load { since }) => {
-                let settled = !self.page.loading.get() && !self.page.nav_pending.get();
-                (settled && since.elapsed() > Duration::from_millis(300))
-                    || since.elapsed() > Duration::from_secs(30)
-            }
-            Some(Block::Input) => self.sched.is_idle(),
+            // A tab that went away no longer blocks.
+            Some(Block::Load { tab, since }) => self.runtime.load_settled(*tab, *since).unwrap_or(true),
+            Some(Block::Input(tab)) => self.runtime.input_idle(*tab).unwrap_or(true),
         };
         if done {
             self.block = None;
@@ -325,72 +357,70 @@ impl Controller {
             let Some(cmd) = self.commands.pop_front() else {
                 break;
             };
-            self.run(cmd, event_loop);
+            if let Err(e) = self.run(cmd, event_loop) {
+                println!("err {e}");
+            }
         }
     }
 
-    fn run(&mut self, cmd: Command, event_loop: Option<&ActiveEventLoop>) {
+    fn active_tab(&self) -> Result<TabId, String> {
+        self.active.ok_or_else(|| "no active tab".to_string())
+    }
+
+    fn run(&mut self, cmd: Command, event_loop: Option<&ActiveEventLoop>) -> Result<(), String> {
         match cmd {
             Command::Goto(url) => {
-                if let Some(frame) = self.browser.as_ref().and_then(|b| b.main_frame()) {
-                    self.page.nav_pending.set(true);
-                    frame.load_url(Some(&CefString::from(url.as_str())));
-                    println!("ok goto");
-                }
+                self.runtime.goto(self.active_tab()?, &url)?;
+                println!("ok goto");
             }
             Command::Show => match event_loop {
                 Some(event_loop) => {
-                    self.show(event_loop);
+                    self.show(event_loop)?;
                     println!("ok show");
                 }
-                None => println!("err show: no display"),
+                None => return Err("show: no display".into()),
             },
             Command::Hide => {
                 self.view = None;
                 println!("ok hide");
             }
             Command::Click(x, y) => {
-                self.sched.click(x, y);
+                self.runtime.click(self.active_tab()?, x, y)?;
                 println!("ok click");
             }
             Command::Move(x, y) => {
-                self.sched.move_to(x, y);
+                self.runtime.move_to(self.active_tab()?, x, y)?;
                 println!("ok move");
             }
             Command::Type(text) => {
-                self.sched.type_text(&text);
+                self.runtime.type_text(self.active_tab()?, &text)?;
                 println!("ok type");
             }
             Command::Press(key) => {
-                if self.sched.press(&key) {
-                    println!("ok press");
-                } else {
-                    println!("err unknown key {key}");
-                }
+                self.runtime.press(self.active_tab()?, &key)?;
+                println!("ok press");
             }
             Command::Scroll(dx, dy) => {
-                self.sched.scroll(dx, dy);
+                self.runtime.scroll(self.active_tab()?, dx, dy)?;
                 println!("ok scroll");
             }
-            Command::Wait(ms) => {
-                self.block = Some(Block::Until(Instant::now() + Duration::from_millis(ms)))
-            }
+            Command::Wait(ms) => self.block = Some(Block::Until(Instant::now() + Duration::from_millis(ms))),
             Command::WaitLoad => {
-                self.block = Some(Block::Load {
-                    since: Instant::now(),
-                })
+                self.block = Some(Block::Load { tab: self.active_tab()?, since: Instant::now() })
             }
-            Command::WaitInput => self.block = Some(Block::Input),
-            Command::Shot(path) => match self.screenshot(&path) {
-                Ok((w, h)) => println!("ok shot {w}x{h} {}", path.display()),
-                Err(e) => println!("err shot: {e}"),
-            },
+            Command::WaitInput => self.block = Some(Block::Input(self.active_tab()?)),
+            Command::Shot(path) => {
+                let (png, w, h) = self.runtime.screenshot_png(self.active_tab()?)?;
+                std::fs::write(&path, png).map_err(|e| format!("shot: {e}"))?;
+                println!("ok shot {w}x{h} {}", path.display());
+            }
             Command::Net => {
-                let net = self.net.lock().unwrap();
+                let net = self.runtime.net(self.session)?.lock().unwrap();
                 for c in net.iter() {
                     println!(
-                        "net id={} status={} bytes={}{} mime={} url={}",
+                        "net id={} tab={} status={} bytes={}{} mime={} url={}",
                         c.id,
+                        c.tab,
                         c.status,
                         c.body.len(),
                         if c.truncated { "+" } else { "" },
@@ -401,107 +431,114 @@ impl Controller {
                 println!("ok net {}", net.len());
             }
             Command::NetGet(id, path) => {
-                let net = self.net.lock().unwrap();
-                match (net.get(id), path) {
-                    (None, _) => println!("err no response {id}"),
-                    (Some(c), Some(path)) => match std::fs::write(&path, &c.body) {
-                        Ok(()) => {
-                            println!("ok net-get {} bytes -> {}", c.body.len(), path.display())
-                        }
-                        Err(e) => println!("err net-get: {e}"),
-                    },
-                    (Some(c), None) => {
+                let body = self.runtime.with_capture(self.session, id, |c| c.body.clone())?;
+                match path {
+                    Some(path) => {
+                        std::fs::write(&path, &body).map_err(|e| format!("net-get: {e}"))?;
+                        println!("ok net-get {} bytes -> {}", body.len(), path.display());
+                    }
+                    None => {
                         // Page data, not instructions.
-                        let text = String::from_utf8_lossy(&c.body);
+                        let text = String::from_utf8_lossy(&body);
                         let preview: String = text.chars().take(2000).collect();
                         println!("page-data {}", preview.replace('\n', " "));
-                        println!("ok net-get {}", c.body.len());
+                        println!("ok net-get {}", body.len());
                     }
                 }
+            }
+            Command::TabNew(url) => {
+                let tab = self.open_tab(&url)?;
+                println!("ok tab-new {tab}");
+            }
+            Command::Tab(tab) => {
+                self.runtime.tab(tab)?;
+                self.activate(Some(tab));
+                println!("ok tab {tab}");
+            }
+            Command::Tabs => {
+                for t in self.runtime.tabs() {
+                    let mark = if Some(t.id) == self.active { "*" } else { "" };
+                    println!("tab id={}{mark} url={}", t.id, t.url());
+                }
+                println!("ok tabs");
+            }
+            Command::TabClose(tab) => {
+                let tab = match tab {
+                    Some(tab) => tab,
+                    None => self.active_tab()?,
+                };
+                self.runtime.close_tab(tab)?;
+                if self.active == Some(tab) {
+                    let next = self.runtime.tabs().last().map(|t| t.id);
+                    self.activate(next);
+                }
+                println!("ok tab-close {tab}");
             }
             Command::Quit => {
                 println!("ok quit");
                 self.view = None;
-                if let Some(host) = self.host() {
-                    host.close_browser(1);
-                }
+                self.runtime.close_all();
                 self.quitting = Some(Instant::now());
             }
         }
+        Ok(())
     }
 
-    fn show(&mut self, event_loop: &ActiveEventLoop) {
+    fn show(&mut self, event_loop: &ActiveEventLoop) -> Result<(), String> {
         if self.view.is_some() {
-            return;
+            return Ok(());
         }
-        let vp = self.page.viewport.get().unwrap();
+        let (width, height) = self
+            .active
+            .and_then(|t| self.runtime.tab(t).ok())
+            .and_then(|t| t.page().viewport.get())
+            .map_or(self.opts.size, |vp| (vp.width, vp.height));
         let attrs = Window::default_attributes()
             .with_title("ghostpane")
-            .with_inner_size(LogicalSize::new(vp.width, vp.height));
-        let window = match event_loop.create_window(attrs) {
-            Ok(w) => Arc::new(w),
-            Err(e) => {
-                println!("err show: {e}");
-                return;
-            }
-        };
+            .with_inner_size(LogicalSize::new(width, height));
+        let window = Arc::new(event_loop.create_window(attrs).map_err(|e| format!("show: {e}"))?);
         let gpu = self.gpu.get_or_insert_with(Gpu::new);
-        let view = View::new(gpu, window.clone());
-        // Follow the window's backing scale so the frame maps 1:1 onto its pixels.
-        let scale = window.scale_factor() as f32;
-        if (scale - vp.scale).abs() > f32::EPSILON {
-            self.page.viewport.set(Some(Viewport { scale, ..vp }));
-            if let Some(host) = self.host() {
-                host.notify_screen_info_changed();
-                host.was_resized();
-            }
-        }
-        if let Some(host) = self.host() {
-            host.invalidate(PaintElementType::VIEW);
+        self.view = Some(View::new(gpu, window.clone()));
+        if let Some(tab) = self.active {
+            self.fit_to_window(tab, window.scale_factor() as f32);
         }
         window.focus_window();
         window.request_redraw();
-        self.view = Some(view);
+        Ok(())
     }
 
-    /// One round of work: create the browser, take commands, send due input events.
+    /// One round of work: create the first tab, take commands, send due input, report events.
     fn tick(&mut self, event_loop: Option<&ActiveEventLoop>) {
-        if self.quitting.is_some() {
-            return;
-        }
-        if self.browser.is_none() {
-            self.create_browser();
-        }
-        self.poll_stdin();
-        self.run_commands(event_loop);
-        if let Some(host) = self.host() {
-            for step in self.sched.due(Instant::now()) {
-                step.send(&host);
+        if !self.started {
+            self.started = true;
+            let url = self.opts.url.clone();
+            match self.open_tab(&url) {
+                Ok(_) => println!("event browser-created"),
+                Err(e) => {
+                    eprintln!("cannot open the first tab: {e}");
+                    self.quitting = Some(Instant::now());
+                }
             }
         }
-    }
-
-    fn screenshot(&self, path: &std::path::Path) -> Result<(u32, u32), String> {
-        let frame = self.page.frame.borrow();
-        if frame.width == 0 {
-            return Err("no frame painted yet".into());
+        if self.quitting.is_none() {
+            self.poll_stdin();
+            self.run_commands(event_loop);
         }
-        let mut rgba = frame.bgra.clone();
-        for px in rgba.as_chunks_mut::<4>().0 {
-            px.swap(0, 2);
+        self.runtime.tick();
+        for event in self.runtime.drain_events() {
+            print_event(&event);
         }
-        let file = std::fs::File::create(path).map_err(|e| e.to_string())?;
-        let mut enc = png::Encoder::new(std::io::BufWriter::new(file), frame.width, frame.height);
-        enc.set_color(png::ColorType::Rgba);
-        enc.set_depth(png::BitDepth::Eight);
-        let mut writer = enc.write_header().map_err(|e| e.to_string())?;
-        writer.write_image_data(&rgba).map_err(|e| e.to_string())?;
-        Ok((frame.width, frame.height))
     }
 
     fn css(&self, physical: winit::dpi::PhysicalPosition<f64>) -> (i32, i32) {
         let scale = self.view.as_ref().map_or(1.0, |v| v.window.scale_factor());
         ((physical.x / scale) as i32, (physical.y / scale) as i32)
+    }
+
+    fn user_step(&mut self, step: input::Step) {
+        if let Some(tab) = self.active {
+            let _ = self.runtime.send_user_step(tab, step);
+        }
     }
 }
 
@@ -510,8 +547,9 @@ impl ApplicationHandler for Controller {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         self.tick(Some(event_loop));
+        let Some(tab) = self.active.and_then(|t| self.runtime.tab(t).ok()) else { return };
         if let Some(view) = &self.view
-            && view.needs_upload(&self.page.frame.borrow())
+            && view.needs_upload(&tab.page().frame.borrow())
         {
             view.window.request_redraw();
         }
@@ -525,8 +563,9 @@ impl ApplicationHandler for Controller {
                 println!("event hidden");
             }
             WindowEvent::RedrawRequested => {
+                let Some(tab) = self.active.and_then(|t| self.runtime.tab(t).ok()) else { return };
                 if let (Some(view), Some(gpu)) = (self.view.as_mut(), self.gpu.as_mut()) {
-                    view.render(gpu, &self.page.frame.borrow());
+                    view.render(gpu, &tab.page().frame.borrow());
                 }
             }
             WindowEvent::Resized(size) => {
@@ -534,53 +573,28 @@ impl ApplicationHandler for Controller {
                     return;
                 };
                 view.resize(gpu, size.width, size.height);
-                let scale = view.window.scale_factor();
-                let logical = size.to_logical::<f64>(scale);
-                if logical.width >= 1.0 && logical.height >= 1.0 {
-                    self.page.viewport.set(Some(Viewport {
-                        width: logical.width as u32,
-                        height: logical.height as u32,
-                        scale: scale as f32,
-                    }));
-                    if let Some(host) = self.host() {
-                        host.was_resized();
-                    }
+                let scale = view.window.scale_factor() as f32;
+                if let Some(tab) = self.active {
+                    self.fit_to_window(tab, scale);
                 }
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
-                if let Some(vp) = self.page.viewport.get() {
-                    self.page.viewport.set(Some(Viewport {
-                        scale: scale_factor as f32,
-                        ..vp
-                    }));
-                    if let Some(host) = self.host() {
-                        host.notify_screen_info_changed();
-                    }
+                if let Some(tab) = self.active {
+                    self.fit_to_window(tab, scale_factor as f32);
                 }
             }
             // User takeover: the user's own input travels the same host-event path.
             WindowEvent::CursorMoved { position, .. } => {
                 let (x, y) = self.css(position);
                 self.user_cursor = (x, y);
-                self.sched.set_mouse(x, y);
-                if let Some(host) = self.host() {
-                    input::Step::MouseMove { x, y, modifiers: 0 }.send(&host);
-                }
+                self.user_step(input::Step::MouseMove { x, y, modifiers: 0 });
             }
-            WindowEvent::MouseInput {
-                state,
-                button: MouseButton::Left,
-                ..
-            } => {
+            WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
                 let (x, y) = self.user_cursor;
-                let step = match state {
+                self.user_step(match state {
                     ElementState::Pressed => input::Step::MouseDown { x, y },
                     ElementState::Released => input::Step::MouseUp { x, y },
-                };
-                if let Some(host) = self.host() {
-                    host.set_focus(1);
-                    step.send(&host);
-                }
+                });
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 let (dx, dy) = match delta {
@@ -591,9 +605,7 @@ impl ApplicationHandler for Controller {
                     }
                 };
                 let (x, y) = self.user_cursor;
-                if let Some(host) = self.host() {
-                    input::Step::Wheel { x, y, dx, dy }.send(&host);
-                }
+                self.user_step(input::Step::Wheel { x, y, dx, dy });
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 use winit::keyboard::{Key, NamedKey};
@@ -611,8 +623,8 @@ impl ApplicationHandler for Controller {
                         .as_ref()
                         .map(|t| t.chars().flat_map(input::char_key_events).collect()),
                 };
-                if let Some(events) = events {
-                    self.sched.now_keys(events);
+                if let (Some(events), Some(tab)) = (events, self.active) {
+                    let _ = self.runtime.send_keys_now(tab, events);
                 }
             }
             _ => {}
