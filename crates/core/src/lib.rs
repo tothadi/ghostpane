@@ -10,6 +10,7 @@ mod snapshot;
 
 pub use ops::{OpId, OpOutput};
 
+
 use ghostpane_engine::browser::{
     self, BrowserKey, BrowserSinks, Captured, EngineEvent, EventSender, NetStore, PageState, Viewport,
 };
@@ -74,6 +75,25 @@ pub struct AgentMarks {
     pub seq: u64,
 }
 
+/// One step of the agent's work, as the user sees it in the window's timeline.
+#[derive(Clone, Debug)]
+pub struct Action {
+    pub id: u64,
+    pub tab: Option<TabId>,
+    pub at: Instant,
+    /// The tool, e.g. `click`.
+    pub tool: String,
+    /// What it acted on, e.g. `e12 button "Load data"` or a URL.
+    pub detail: String,
+    /// Why, in the agent's words (optional).
+    pub reason: Option<String>,
+    /// `None` while running, then `Ok` or the error.
+    pub outcome: Option<Result<(), String>>,
+}
+
+/// The timeline keeps this many actions.
+const TIMELINE_MAX: usize = 500;
+
 /// Clicks older than this are dropped from [`AgentMarks::clicks`].
 const CLICK_MARK_TTL: Duration = Duration::from_secs(2);
 
@@ -89,8 +109,9 @@ pub struct Tab {
     closing: bool,
     /// Keeps DevTools results flowing to the runtime.
     _devtools: Option<Registration>,
-    /// Backend DOM node ids of the last snapshot's references.
+    /// Backend DOM node ids of the last snapshot's references, and their names for people.
     refs: Vec<i64>,
+    ref_labels: Vec<String>,
     marks: AgentMarks,
 }
 
@@ -133,6 +154,10 @@ pub struct Runtime {
     calls: HashMap<i32, ops::PendingCall>,
     /// Operation results not yet handed out by `drain_events`.
     done: Vec<Event>,
+    timeline: Vec<Action>,
+    next_action: u64,
+    /// Changes with every change of the timeline.
+    timeline_seq: u64,
 }
 
 impl Runtime {
@@ -152,11 +177,67 @@ impl Runtime {
             next_call: 1,
             calls: HashMap::new(),
             done: Vec::new(),
+            timeline: Vec::new(),
+            next_action: 1,
+            timeline_seq: 0,
         }
     }
 
     pub fn display(&self) -> Display {
         self.display
+    }
+
+    // --- timeline ----------------------------------------------------------------------------
+
+    /// Records the start of an agent action. A `reference` (e.g. `e12`) is completed with the name
+    /// the tab's last snapshot gave it.
+    pub fn begin_action(
+        &mut self,
+        tab: Option<TabId>,
+        tool: &str,
+        detail: &str,
+        reference: Option<&str>,
+        reason: Option<String>,
+    ) -> u64 {
+        let label = tab.zip(reference).and_then(|(tab, r)| self.ref_label(tab, r));
+        let detail = [reference.map(str::to_string), label, Some(detail.to_string())]
+            .into_iter()
+            .flatten()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let id = self.next_action;
+        self.next_action += 1;
+        let reason = reason.map(|r| r.trim().to_string()).filter(|r| !r.is_empty());
+        self.timeline.push(Action { id, tab, at: Instant::now(), tool: tool.into(), detail, reason, outcome: None });
+        if self.timeline.len() > TIMELINE_MAX {
+            self.timeline.remove(0);
+        }
+        self.timeline_seq += 1;
+        id
+    }
+
+    pub fn end_action(&mut self, id: u64, outcome: Result<(), String>) {
+        if let Some(a) = self.timeline.iter_mut().rev().find(|a| a.id == id) {
+            a.outcome = Some(outcome);
+            self.timeline_seq += 1;
+        }
+    }
+
+    /// The agent's actions, oldest first.
+    pub fn timeline(&self) -> &[Action] {
+        &self.timeline
+    }
+
+    pub fn timeline_seq(&self) -> u64 {
+        self.timeline_seq
+    }
+
+    /// What reference `e12` of the tab's last snapshot is, e.g. `button "Load data"`.
+    pub fn ref_label(&self, tab: TabId, reference: &str) -> Option<String> {
+        let t = self.tabs.get(&tab)?;
+        let i = reference.strip_prefix('e')?.parse::<usize>().ok()?.checked_sub(1)?;
+        t.ref_labels.get(i).cloned()
     }
 
     // --- sessions ----------------------------------------------------------------------------
@@ -266,6 +347,7 @@ impl Runtime {
                 closing: false,
                 _devtools: devtools,
                 refs: Vec::new(),
+                ref_labels: Vec::new(),
                 marks: AgentMarks::default(),
             },
         );

@@ -12,6 +12,10 @@ ghostpane-engine.workspace = true
 ghostpane-core.workspace = true
 egui.workspace = true
 egui-wgpu.workspace = true
+egui-winit.workspace = true
 winit.workspace = true
 wgpu.workspace = true
 pollster.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true

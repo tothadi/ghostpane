@@ -7,7 +7,8 @@ Status (2026-12-04): M1 done. `ghostpane mcp` serves the browser tools to agents
 x86_64 (also without a display): sessions per profile, tabs, snapshots with references, human-like host input,
 network store, isolated-world eval; end-to-end run in `examples/sofascore/`. M0 benchmark and fingerprint results are
 in `bench/`; Windows is moved to M4. M2 (window UI) in progress: native `<select>` popups are drawn, the window comes
-to the front on `show` and carries the page title, and an overlay shows the agent's pointer, clicks and target.
+to the front on `show` and carries the page title, an overlay shows the agent's pointer, clicks and target, and the
+chrome has a tab strip and the agent's timeline (MCP tools take an optional `reason`).
 
 ## Working with developers
 
@@ -107,6 +108,17 @@ to the front on `show` and carries the page title, and an overlay shows the agen
   screenshots. Its data is `AgentMarks` per tab in core: the runtime records the agent's scheduled mouse steps and
   the target box of reference clicks; the user's own input is not marked. egui asserts that every
   `TexturesDelta` is applied: clear it after uploading, or the process panics.
+* Window layout: tab strip on top (`TOP_BAR`), timeline on the right (`TIMELINE_WIDTH`), the page in the rest
+  (`View::page_rect`, CSS pixels). The tab's viewport follows the page rectangle, not the window, and the user's
+  mouse is mapped into it; events go to egui first and reach the page only when they are over it.
+* The timeline lives in core (`Runtime::begin_action` / `end_action`); the MCP server opens one entry per tool call
+  (`Ghostpane::begin` / `end`), and references are named from the last snapshot (`Runtime::ref_label`).
+* Event loop (`crates/cli/src/driver.rs`): with a display, winit runs the loop (`run_app_on_demand`) and wakes the
+  app every 8 ms. On macOS CEF's work runs from an `NSTimer` in the common run-loop modes, never between winit pumps:
+  `CefDoMessageLoopWork` dequeues native events and dispatches them to our window, and winit drops events that
+  arrive while its handler isn't installed (with `pump_app_events` that lost mouse presses and releases). The event
+  loop must outlive `Engine::shutdown`, which still dispatches native events (without winit's delegate: abort).
+* egui-winit answers `RedrawRequested` with `repaint: true`; don't pass it to egui, or the window redraws forever.
 * macOS ignores `activateIgnoringOtherApps` since macOS 14: on `show` the window calls `NSApp.activate()` and
   `orderFrontRegardless`, which brings it in front of the app the user works in.
 * Software OSR (`on_paint`, BGRA buffer) is used for now: frames don't depend on a window or GPU device. Page WebGL

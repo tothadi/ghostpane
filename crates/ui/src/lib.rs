@@ -2,6 +2,10 @@
 //! the browser session; it only uploads the latest BGRA frame into a texture and draws it.
 
 mod overlay;
+mod panel;
+
+pub use egui::Pos2;
+pub use panel::{Chrome, UiAction};
 
 use ghostpane_core::AgentMarks;
 use ghostpane_engine::browser::PaintFrame;
@@ -160,6 +164,21 @@ struct PageTexture {
     bind_group: wgpu::BindGroup,
 }
 
+/// What the window shows: the tab's latest frame, the agent's marks on it, and the chrome around it.
+pub struct Model<'a> {
+    pub frame: Option<&'a PaintFrame>,
+    pub marks: Option<&'a AgentMarks>,
+    pub chrome: Chrome<'a>,
+}
+
+/// The result of a redraw.
+pub struct Rendered {
+    /// Something still moves (marks, hover effects): redraw again soon.
+    pub animating: bool,
+    /// What the user asked for in the chrome.
+    pub actions: Vec<UiAction>,
+}
+
 pub struct View {
     pub window: Arc<Window>,
     surface: wgpu::Surface<'static>,
@@ -167,7 +186,9 @@ pub struct View {
     page: Option<PageTexture>,
     uploaded_seq: u64,
     egui: egui::Context,
+    egui_input: egui_winit::State,
     egui_renderer: egui_wgpu::Renderer,
+    timeline_open: bool,
 }
 
 impl View {
@@ -180,6 +201,16 @@ impl View {
         // The page buffer is already sRGB-encoded BGRA: present it as Bgra8Unorm without conversion.
         let config = surface_config(size.width.max(1), size.height.max(1));
         surface.configure(&gpu.device, &config);
+        let egui = egui::Context::default();
+        panel::style(&egui);
+        let egui_input = egui_winit::State::new(
+            egui.clone(),
+            egui::ViewportId::ROOT,
+            &*window,
+            Some(window.scale_factor() as f32),
+            None,
+            Some(gpu.device.limits().max_texture_dimension_2d as usize),
+        );
         let egui_renderer = egui_wgpu::Renderer::new(&gpu.device, config.format, Default::default());
         Self {
             window,
@@ -187,9 +218,42 @@ impl View {
             config,
             page: None,
             uploaded_seq: 0,
-            egui: egui::Context::default(),
+            egui,
+            egui_input,
             egui_renderer,
+            timeline_open: true,
         }
+    }
+
+    /// The window's size (logical) for a page of `page` CSS pixels with the chrome around it.
+    pub fn window_size_for(page: (u32, u32), timeline_open: bool) -> (f64, f64) {
+        let side = if timeline_open { panel::TIMELINE_WIDTH } else { 0.0 };
+        (page.0 as f64 + side as f64, page.1 as f64 + panel::TOP_BAR as f64)
+    }
+
+    /// Where the page sits in the window, in points (= CSS pixels).
+    pub fn page_rect(&self) -> egui::Rect {
+        let scale = self.window.scale_factor() as f32;
+        let w = self.config.width as f32 / scale;
+        let h = self.config.height as f32 / scale;
+        let side = if self.timeline_open { panel::TIMELINE_WIDTH } else { 0.0 };
+        egui::Rect::from_min_max(
+            egui::pos2(0.0, panel::TOP_BAR),
+            egui::pos2((w - side).max(1.0), h.max(panel::TOP_BAR + 1.0)),
+        )
+    }
+
+    /// Lets the chrome see a window event first. Returns true when it was meant for the chrome.
+    pub fn on_event(&mut self, event: &winit::event::WindowEvent) -> bool {
+        // egui-winit answers a redraw with "repaint", which would request the next redraw forever.
+        if matches!(event, winit::event::WindowEvent::RedrawRequested) {
+            return false;
+        }
+        let response = self.egui_input.on_window_event(&self.window, event);
+        if response.repaint {
+            self.window.request_redraw();
+        }
+        response.consumed
     }
 
     pub fn resize(&mut self, gpu: &Gpu, width: u32, height: u32) {
@@ -209,13 +273,13 @@ impl View {
         frame.seq != self.uploaded_seq
     }
 
-    /// Draws the page and, over it, the agent's marks. Returns true while the marks animate, so the
-    /// caller keeps redrawing.
-    pub fn render(&mut self, gpu: &mut Gpu, frame: &PaintFrame, marks: Option<&AgentMarks>) -> bool {
-        if frame.width == 0 || frame.height == 0 {
-            return false;
-        }
-        if self.needs_upload(frame) {
+    /// Draws the chrome, the page in its rectangle and the agent's marks over it.
+    pub fn render(&mut self, gpu: &mut Gpu, model: &Model) -> Rendered {
+        let mut rendered = Rendered { animating: false, actions: Vec::new() };
+        let frame = model.frame.filter(|f| f.width > 0 && f.height > 0);
+        if let Some(frame) = frame
+            && self.needs_upload(frame)
+        {
             self.upload(gpu, frame);
         }
         let surface_texture = match self.surface.get_current_texture() {
@@ -226,7 +290,7 @@ impl View {
             }
             _ => {
                 self.surface.configure(&gpu.device, &self.config);
-                return false;
+                return rendered;
             }
         };
         let target = surface_texture
@@ -240,8 +304,8 @@ impl View {
                 label: Some("page"),
             });
 
-        let (shapes, animating) = marks.map_or_else(Default::default, |m| overlay::shapes(m, Instant::now()));
-        let (prims, mut textures, screen) = self.run_egui(shapes);
+        let page_rect = self.page_rect();
+        let (prims, mut textures, screen) = self.run_egui(model, page_rect, &mut rendered);
         for (id, deltas) in &textures.set {
             for delta in deltas {
                 self.egui_renderer.update_texture(&gpu.device, &gpu.queue, *id, delta);
@@ -266,10 +330,18 @@ impl View {
                     ..Default::default()
                 })
                 .forget_lifetime();
-            if let Some(page) = &self.page {
+            if let (Some(page), Some(_)) = (&self.page, frame) {
+                let ppp = screen.pixels_per_point;
+                let (w, h) = (self.config.width as f32, self.config.height as f32);
+                let x = (page_rect.min.x * ppp).min(w - 1.0);
+                let y = (page_rect.min.y * ppp).min(h - 1.0);
+                let pw = (page_rect.width() * ppp).min(w - x).max(1.0);
+                let ph = (page_rect.height() * ppp).min(h - y).max(1.0);
+                pass.set_viewport(x, y, pw, ph, 0.0, 1.0);
                 pass.set_pipeline(&pipeline);
                 pass.set_bind_group(0, &page.bind_group, &[]);
                 pass.draw(0..4, 0..1);
+                pass.set_viewport(0.0, 0.0, w, h, 0.0, 1.0);
             }
             self.egui_renderer.render(&mut pass, &prims, &screen);
         }
@@ -281,31 +353,57 @@ impl View {
         textures.clear();
         self.window.pre_present_notify();
         gpu.queue.present(surface_texture);
-        animating
+        rendered
     }
 
-    /// Runs one egui pass that paints `shapes` over the whole window (points = CSS pixels).
+    /// Runs one egui pass: the chrome, and the agent's marks over the page (points = CSS pixels).
     fn run_egui(
         &mut self,
-        shapes: Vec<egui::Shape>,
+        model: &Model,
+        page_rect: egui::Rect,
+        rendered: &mut Rendered,
     ) -> (Vec<egui::ClippedPrimitive>, egui::TexturesDelta, egui_wgpu::ScreenDescriptor) {
-        let ppp = self.window.scale_factor() as f32;
-        let size = egui::vec2(self.config.width as f32 / ppp, self.config.height as f32 / ppp);
-        let mut input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
-            ..Default::default()
-        };
-        input.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(ppp);
-        let output = self.egui.run_pass(input, |ctx| {
-            ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("agent marks")))
-                .extend(shapes.clone());
+        let input = self.egui_input.take_egui_input(&self.window);
+        let mut timeline_open = self.timeline_open;
+        let mut actions = Vec::new();
+        let mut marks_animating = false;
+        let output = self.egui.run_ui(input, |ui| {
+            panel::top_bar(ui, &model.chrome, &mut timeline_open, &mut actions);
+            if self.timeline_open {
+                panel::timeline(ui, &model.chrome);
+            }
+            if let Some(marks) = model.marks {
+                let (shapes, animating) = overlay::shapes(marks, Instant::now());
+                marks_animating = animating;
+                let offset = page_rect.min.to_vec2();
+                ui.ctx()
+                    .layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("agent marks")))
+                    .with_clip_rect(page_rect)
+                    .extend(shapes.into_iter().map(|mut s| {
+                        s.translate(offset);
+                        s
+                    }));
+            }
         });
+        self.timeline_open = timeline_open;
+        self.egui_input.handle_platform_output(&self.window, output.platform_output);
+        let repaint_now = output
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .is_some_and(|v| v.repaint_delay.is_zero());
+        rendered.animating = marks_animating || repaint_now;
+
+        rendered.actions = actions;
         let prims = self.egui.tessellate(output.shapes, output.pixels_per_point);
         let screen = egui_wgpu::ScreenDescriptor {
             size_in_pixels: [self.config.width, self.config.height],
             pixels_per_point: output.pixels_per_point,
         };
         (prims, output.textures_delta, screen)
+    }
+
+    pub fn timeline_open(&self) -> bool {
+        self.timeline_open
     }
 
     fn upload(&mut self, gpu: &Gpu, frame: &PaintFrame) {

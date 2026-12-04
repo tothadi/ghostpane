@@ -32,6 +32,16 @@ pub enum Request {
     Screenshot { tab: TabId },
     Tabs,
     Close { tab: TabId },
+    /// Starts a timeline entry for a tool call (shown in the window); replies with its id.
+    ActionBegin {
+        tab: Option<TabId>,
+        tool: &'static str,
+        detail: String,
+        /// A snapshot reference the action is on; the timeline adds its name.
+        reference: Option<String>,
+        reason: Option<String>,
+    },
+    ActionEnd { id: u64, error: Option<String> },
     /// Handled by the window host, not by [`crate::Host`].
     Show { tab: Option<TabId> },
     Hide,

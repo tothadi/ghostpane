@@ -160,6 +160,13 @@ impl Host {
                 Ok(json!(tabs))
             }
             Request::Close { tab } => rt.close_tab(tab).map(|_| Value::Null),
+            Request::ActionBegin { tab, tool, detail, reference, reason } => {
+                Ok(json!(rt.begin_action(tab, tool, &detail, reference.as_deref(), reason)))
+            }
+            Request::ActionEnd { id, error } => {
+                rt.end_action(id, error.map_or(Ok(()), Err));
+                Ok(Value::Null)
+            }
             Request::Show { .. } | Request::Hide | Request::Shutdown => Err("not handled here".into()),
         }
     }

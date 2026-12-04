@@ -151,6 +151,10 @@ claude mcp add --scope local ghostpane -- \
 `tabs`, `close`, `show`, `hide`. Profiles (cookies, storage) persist in the profiles directory; one ghostpane process
 per directory.
 
+Actions take an optional `reason` ("Decline cookies"). The window (`show`) has the open tabs on top and the agent's
+timeline on the right: each step with its reason, the element it acted on and whether it failed. Over the page, the
+agent's pointer, its clicks and the element it aims at are drawn by ghostpane, never into the page.
+
 Without `mcp`, ghostpane reads line commands from stdin, for development and scripts (`ghostpane --help`).
 
 Planned: attaching a window to a session from the command line, a one-shot `fetch` with extraction, MCP over HTTP.
