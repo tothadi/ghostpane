@@ -166,13 +166,26 @@ fn run_browser(args: &args::Args, opts: Options) -> ExitCode {
 
     let rx = spawn_stdin_reader();
     let mut controller = Controller::new(opts, rx);
-    let mut event_loop = EventLoop::new().expect("cannot create event loop");
+    // Without a display server (e.g. a Linux server) there is no event loop: the session runs the
+    // same way, only `show` is unavailable.
+    let mut event_loop = match EventLoop::new() {
+        Ok(event_loop) => Some(event_loop),
+        Err(e) => {
+            eprintln!("no display ({e}): running without a window");
+            None
+        }
+    };
     loop {
         do_message_loop_work();
-        if let PumpStatus::Exit(_) =
-            event_loop.pump_app_events(Some(Duration::ZERO), &mut controller)
-        {
-            break;
+        match event_loop.as_mut() {
+            Some(event_loop) => {
+                if let PumpStatus::Exit(_) =
+                    event_loop.pump_app_events(Some(Duration::ZERO), &mut controller)
+                {
+                    break;
+                }
+            }
+            None => controller.tick(None),
         }
         if controller.finished() {
             break;
@@ -224,6 +237,33 @@ wrap_app! {
                 Some(&"use-fake-ui-for-media-stream".into()),
                 Some(&"deny".into()),
             );
+            // Linux without a display server: Chromium's headless Ozone platform instead of X11 or
+            // Wayland, which would fail to initialize (rendering is off-screen anyway). ANGLE's
+            // default GL backend also wants an X display, so it runs on Vulkan: the real GPU if
+            // there is one, CEF's bundled SwiftShader otherwise.
+            #[cfg(target_os = "linux")]
+            if std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none() {
+                cl.append_switch_with_value(Some(&"ozone-platform".into()), Some(&"headless".into()));
+                cl.append_switch_with_value(Some(&"use-angle".into()), Some(&"vulkan".into()));
+                cl.append_switch_with_value(Some(&"enable-features".into()), Some(&"Vulkan".into()));
+            }
+            // Development only: extra Chromium switches for experiments, e.g. GPU backends on Linux
+            // ("use-angle=vulkan enable-features=Vulkan"). Control-layer switches stay forbidden.
+            if let Ok(extra) = std::env::var("GHOSTPANE_CHROMIUM_SWITCHES") {
+                for switch in extra.split_whitespace() {
+                    let (name, value) = switch.split_once('=').unwrap_or((switch, ""));
+                    let name = name.trim_start_matches('-');
+                    if name.contains("remote-debugging") || name == "enable-automation" {
+                        eprintln!("ignoring forbidden switch {name}");
+                        continue;
+                    }
+                    if value.is_empty() {
+                        cl.append_switch(Some(&name.into()));
+                    } else {
+                        cl.append_switch_with_value(Some(&name.into()), Some(&value.into()));
+                    }
+                }
+            }
             if std::env::var_os("GHOSTPANE_CEF_LOG").is_some() {
                 cl.append_switch_with_value(Some(&"enable-logging".into()), Some(&"stderr".into()));
             }
@@ -434,7 +474,7 @@ impl Controller {
         !done
     }
 
-    fn run_commands(&mut self, event_loop: &ActiveEventLoop) {
+    fn run_commands(&mut self, event_loop: Option<&ActiveEventLoop>) {
         while !self.blocked() {
             let Some(cmd) = self.commands.pop_front() else {
                 break;
@@ -443,7 +483,7 @@ impl Controller {
         }
     }
 
-    fn run(&mut self, cmd: Command, event_loop: &ActiveEventLoop) {
+    fn run(&mut self, cmd: Command, event_loop: Option<&ActiveEventLoop>) {
         match cmd {
             Command::Goto(url) => {
                 if let Some(frame) = self.browser.as_ref().and_then(|b| b.main_frame()) {
@@ -452,10 +492,13 @@ impl Controller {
                     println!("ok goto");
                 }
             }
-            Command::Show => {
-                self.show(event_loop);
-                println!("ok show");
-            }
+            Command::Show => match event_loop {
+                Some(event_loop) => {
+                    self.show(event_loop);
+                    println!("ok show");
+                }
+                None => println!("err show: no display"),
+            },
             Command::Hide => {
                 self.view = None;
                 println!("ok hide");
@@ -575,6 +618,23 @@ impl Controller {
         self.view = Some(view);
     }
 
+    /// One round of work: create the browser, take commands, send due input events.
+    fn tick(&mut self, event_loop: Option<&ActiveEventLoop>) {
+        if self.quitting.is_some() {
+            return;
+        }
+        if self.browser.is_none() {
+            self.create_browser();
+        }
+        self.poll_stdin();
+        self.run_commands(event_loop);
+        if let Some(host) = self.host() {
+            for step in self.sched.due(Instant::now()) {
+                step.send(&host);
+            }
+        }
+    }
+
     fn screenshot(&self, path: &std::path::Path) -> Result<(u32, u32), String> {
         let frame = self.page.frame.borrow();
         if frame.width == 0 {
@@ -603,19 +663,7 @@ impl ApplicationHandler for Controller {
     fn resumed(&mut self, _event_loop: &ActiveEventLoop) {}
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        if self.quitting.is_some() {
-            return;
-        }
-        if self.browser.is_none() {
-            self.create_browser();
-        }
-        self.poll_stdin();
-        self.run_commands(event_loop);
-        if let Some(host) = self.host() {
-            for step in self.sched.due(Instant::now()) {
-                step.send(&host);
-            }
-        }
+        self.tick(Some(event_loop));
         if let Some(view) = &self.view
             && view.needs_upload(&self.page.frame.borrow())
         {

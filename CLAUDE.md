@@ -3,9 +3,10 @@
 ghostpane: an agent-first web browser in Rust, Chromium embedded via CEF, headless by default with a live view and
 user takeover on demand. **Read [README.md](README.md) first**: goals, architecture, roadmap.
 
-Status (2026-12-03): M0 spike runs on macOS arm64 (`crates/cli`: headless OSR, show/hide without relaunch, trusted
-click/type, JSON capture; window view checked by eye; smoke test in `bench/local/`). Next: the benchmark. Known gap: on
-`show` the window doesn't activate itself and opens behind other apps.
+Status (2026-12-04): M0 done. The spike (`crates/cli`) runs on macOS arm64 and Linux x86_64: headless OSR, show/hide
+without relaunch, trusted click/type, JSON and HTML capture; benchmark and fingerprint results in `bench/`. Windows is
+moved to M4 (CI). Next: M1. Known gaps: on `show` the window doesn't activate itself (macOS); native `<select>` popups
+aren't drawn (keyboard selection works).
 
 ## Working with developers
 
@@ -77,7 +78,16 @@ click/type, JSON capture; window view checked by eye; smoke test in `bench/local
 * Software OSR (`on_paint`, BGRA buffer) is used for now: frames don't depend on a window or GPU device. Page WebGL
   still runs on the real GPU (ANGLE Metal on the Mac). OSR's default background is transparent (alpha 0), so
   `BrowserSettings.background_color` is set to opaque white like Chrome; PNG viewers hide this bug, the window doesn't.
-* Linux servers: unverified whether CEF OSR runs without a display server or needs Xvfb (M0 question).
+* Linux (verified 2026-12-04 on CachyOS x86_64, NVIDIA A4000): without `DISPLAY`/`WAYLAND_DISPLAY` CEF fails to
+  start ("Missing X server"), and so does winit's event loop. ghostpane then switches to `ozone-platform=headless` and
+  ANGLE on Vulkan (`use-angle=vulkan`, `enable-features=Vulkan`): WebGL reports the real GPU, or CEF's bundled
+  SwiftShader without one (a strong bot signal on GPU-less servers). No Xvfb needed; `show` answers `err show: no
+  display`. With a display (KDE Wayland) the window works. Packaging gaps for M4: the binary needs `rpath $ORIGIN` to
+  find `libcef.so` next to it (tested with `LD_LIBRARY_PATH`), and the window icon needs an `app_id` plus an installed
+  `.desktop` file (KDE shows a generic "W" otherwise). The release build's frame rate on Linux is still to be measured
+  (47 fps in a debug build in the VM).
+* `GHOSTPANE_CHROMIUM_SWITCHES` passes extra Chromium switches for experiments (development only; remote debugging
+  and `enable-automation` are refused).
 
 ## Building and running (macOS)
 

@@ -18,6 +18,7 @@ pub struct Display {
 
 impl Display {
     /// Fallback when the system can't be asked: a 14-inch MacBook Pro at its default resolution.
+    #[cfg(target_os = "macos")]
     const FALLBACK: Display = Display {
         x: 0,
         y: 0,
@@ -28,6 +29,20 @@ impl Display {
         avail_width: 1512,
         avail_height: 949,
         scale: 2.0,
+    };
+
+    /// Fallback elsewhere (e.g. a Linux server without a display): the most common desktop screen.
+    #[cfg(not(target_os = "macos"))]
+    const FALLBACK: Display = Display {
+        x: 0,
+        y: 0,
+        width: 1920,
+        height: 1080,
+        avail_x: 0,
+        avail_y: 0,
+        avail_width: 1920,
+        avail_height: 1080,
+        scale: 1.0,
     };
 
     /// The main screen. Must be called on the main thread.
@@ -61,7 +76,31 @@ pub fn preferred_languages() -> Vec<String> {
             return langs;
         }
     }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let langs = posix_languages(
+            std::env::var("LANGUAGE").ok().as_deref(),
+            std::env::var("LC_ALL").or_else(|_| std::env::var("LANG")).ok().as_deref(),
+        );
+        if !langs.is_empty() {
+            return langs;
+        }
+    }
     vec!["en-US".to_string()]
+}
+
+/// Languages from POSIX locale variables: `LANGUAGE` (`hu:en_US`) first, else `LANG` (`hu_HU.UTF-8`).
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn posix_languages(language: Option<&str>, lang: Option<&str>) -> Vec<String> {
+    let to_tag = |s: &str| {
+        let s = s.split(['.', '@']).next().unwrap_or("");
+        (!s.is_empty() && s != "C" && s != "POSIX").then(|| s.replace('_', "-"))
+    };
+    let from_language: Vec<String> = language.unwrap_or("").split(':').filter_map(to_tag).collect();
+    if !from_language.is_empty() {
+        return from_language;
+    }
+    lang.and_then(to_tag).into_iter().collect()
 }
 
 /// Chrome's Accept-Language list for the given preferences: each tag followed by its base language,
@@ -121,5 +160,12 @@ mod tests {
         let langs = ["hu-HU", "en-US"].map(String::from);
         // Measured with Chrome 158 on macOS with system languages hu-HU, en-US.
         assert_eq!(accept_language_list(&langs), "hu-HU,hu,en-US,en");
+    }
+
+    #[test]
+    fn posix_locale_variables() {
+        assert_eq!(posix_languages(None, Some("hu_HU.UTF-8")), ["hu-HU"]);
+        assert_eq!(posix_languages(Some("hu:en_US"), Some("hu_HU.UTF-8")), ["hu", "en-US"]);
+        assert!(posix_languages(None, Some("C.UTF-8")).is_empty());
     }
 }

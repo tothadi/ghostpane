@@ -13,8 +13,9 @@ It doesn't remote-control an installed Chrome. It's its own application, written
 what the agent is doing, you open a pane and watch live: which pages it opens, where it clicks, what it types and why.
 You can take over at any moment and hand control back.
 
-> **Status: early spike.** A minimal macOS prototype loads pages off-screen, clicks and types through host events,
-> captures JSON responses and opens or closes its window without restarting. Everything else in this README describes
+> **Status: early spike.** A minimal prototype for macOS and Linux loads pages off-screen (on Linux also without a
+> display server), clicks and types through host events, captures JSON responses and HTML documents, and opens or
+> closes its window without restarting. Everything else in this README describes
 > what ghostpane is meant to become (see [Roadmap](#roadmap)).
 
 ## Why
@@ -155,11 +156,11 @@ ghostpane mcp
 
 | Milestone | Scope |
 |---|---|
-| **M0** Spike and benchmark | Minimal Rust and CEF app on macOS: load a page, show it in a window, click and type, capture a JSON response. Benchmark against JavaScript-heavy and bot-protected sites (the six above, sofascore, Cloudflare and DataDome pages), hidden and shown, compared with stock Chrome; fingerprint checks; Linux and Windows. Decides whether a custom CEF build is needed. |
+| **M0** Spike and benchmark | Minimal Rust and CEF app on macOS: load a page, show it in a window, click and type, capture a JSON response. Benchmark against JavaScript-heavy and bot-protected sites (the six above, sofascore, Cloudflare and DataDome pages), hidden and shown, compared with stock Chrome; fingerprint checks; Linux (headless and with a window). Decides whether a custom CEF build is needed. |
 | **M1** Core and MCP (stdio) | Sessions, tabs, profiles, input, network store, snapshots with references, action results, in-page fetch. End-to-end example: sofascore player statistics as JSON. |
 | **M2** Window UI | Show and hide on running sessions, overlay, action timeline, takeover and hand-back. |
 | **M3** Remote viewer and MCP over HTTP | Live view for headless servers, recording and replay, handoff notifications. |
-| **M4** Packaging and CI | Builds for all three platforms, signed macOS bundle, Linux server variant, CEF update workflow, release binaries of the standard variant, tested instructions and patches for the codecs build. |
+| **M4** Packaging and CI | Builds for all three platforms (Windows first tested here), signed macOS bundle, Linux server variant (rpath, `.desktop` file and icon), CEF update workflow, release binaries of the standard variant, tested instructions and patches for the codecs build. |
 
 ## Building
 
