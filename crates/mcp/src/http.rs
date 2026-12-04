@@ -97,12 +97,20 @@ async fn require_token(State(token): State<Arc<String>>, request: HttpRequest, n
         .uri()
         .query()
         .and_then(|q| q.split('&').find_map(|p| p.strip_prefix("token=")));
+    let by_query = bearer.or(cookie).is_none();
     let given = bearer.or(cookie).or(query);
-    if given.is_some_and(|g| same(g.as_bytes(), token.as_bytes())) {
-        Ok(next.run(request).await)
-    } else {
-        Err(StatusCode::UNAUTHORIZED)
+    if !given.is_some_and(|g| same(g.as_bytes(), token.as_bytes())) {
+        return Err(StatusCode::UNAUTHORIZED);
     }
+    let mut response = next.run(request).await;
+    // A link with the token (opened once) leaves a cookie, so later links without it work on that device.
+    if by_query && token.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.~".contains(&b)) {
+        let cookie = format!("ghostpane_token={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000");
+        if let Ok(value) = header::HeaderValue::from_str(&cookie) {
+            response.headers_mut().append(header::SET_COOKIE, value);
+        }
+    }
+    Ok(response)
 }
 
 /// Compares without an early exit, so the time taken doesn't tell how much of the token matched.

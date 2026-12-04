@@ -22,6 +22,7 @@ ghostpane-engine.workspace = true
 ghostpane-core.workspace = true
 ghostpane-mcp.workspace = true
 serde_json.workspace = true
+ureq.workspace = true
 ghostpane-ui.workspace = true
 ghostpane-viewer.workspace = true
 winit.workspace = true

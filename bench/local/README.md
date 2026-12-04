@@ -22,3 +22,8 @@ MCP: with the same server running, `python3 bench/local/mcp_smoke.py` starts `gh
 (open, snapshot, type, click, network list and get, eval, page fetch, screenshot, wait, tabs, close). It ends with
 `MCP smoke test passed`. With `--http` it starts `ghostpane serve` on a free port with a random token instead, checks
 that a request without the token gets 401, and runs the same calls over streamable HTTP.
+
+Remote viewer: `python3 bench/local/viewer_handoff.py` runs `ghostpane serve` with a webhook, lets an agent call
+`handoff`, and plays the user through the viewer's WebSocket (click into the field, type, hand back). It checks the
+handoff's result, the typed text and the notification body, and ends with `viewer handoff test passed`. Run it on a
+machine without a display (Linux, `DISPLAY` unset) for the viewer-only path; with a display the window opens too.
