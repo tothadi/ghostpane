@@ -23,6 +23,7 @@ use ghostpane_engine::input::{Scheduler, Step};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -49,7 +50,18 @@ pub struct Session {
     context: RequestContext,
     net: NetStore,
     closing: bool,
+    /// Set by CEF once the request context is initialized; tabs can open after that.
+    ready: Arc<AtomicBool>,
 }
+
+impl Session {
+    pub fn is_ready(&self) -> bool {
+        self.ready.load(Ordering::Acquire)
+    }
+}
+
+/// Error text of [`Runtime::open_tab`] while the session's profile is still starting: retry shortly.
+pub const NOT_READY: &str = "profile is still starting";
 
 pub struct Tab {
     pub id: TabId,
@@ -71,6 +83,10 @@ impl Tab {
 
     pub fn host(&self) -> Option<BrowserHost> {
         self.browser.host()
+    }
+
+    pub fn title(&self) -> String {
+        self.page.title.borrow().clone()
     }
 
     pub fn url(&self) -> String {
@@ -138,7 +154,8 @@ impl Runtime {
         }
         let dir = self.profiles_dir.join(profile);
         std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-        let context = browser::create_request_context(&dir)
+        let ready = Arc::new(AtomicBool::new(false));
+        let context = browser::create_request_context(&dir, ready.clone())
             .ok_or_else(|| format!("cannot create request context for profile {profile}"))?;
         let id = self.next_session;
         self.next_session += 1;
@@ -150,6 +167,7 @@ impl Runtime {
                 context,
                 net: Arc::new(Mutex::new(Vec::new())),
                 closing: false,
+                ready,
             },
         );
         Ok(id)
@@ -191,7 +209,8 @@ impl Runtime {
 
     // --- tabs --------------------------------------------------------------------------------
 
-    /// Opens a tab in `session` with a viewport of `size` CSS pixels and starts loading `url`.
+    /// Opens a tab in `session` with a viewport of `size` CSS pixels and starts loading `url`. Fails
+    /// with [`NOT_READY`] until the session's profile has started.
     pub fn open_tab(&mut self, session: SessionId, url: &str, size: (u32, u32)) -> Result<TabId, String> {
         let id = self.next_tab;
         let page = Rc::new(PageState::default());
@@ -202,6 +221,9 @@ impl Runtime {
             .get_mut(&session)
             .filter(|s| !s.closing)
             .ok_or_else(|| format!("no session {session}"))?;
+        if !s.is_ready() {
+            return Err(NOT_READY.into());
+        }
         let sinks = BrowserSinks { key: id, page: page.clone(), net: s.net.clone(), events: self.events_tx.clone() };
         let browser = browser::create_browser(url, self.display, sinks, Some(&mut s.context))
             .ok_or("cannot create browser")?;
@@ -350,24 +372,46 @@ impl Runtime {
 
     // --- output ------------------------------------------------------------------------------
 
-    /// The tab's latest frame as PNG, with its size in physical pixels.
-    pub fn screenshot_png(&self, tab: TabId) -> Result<(Vec<u8>, u32, u32), String> {
-        let frame = self.tab(tab)?.page.frame.borrow();
+    /// The tab's latest frame as PNG with its size. With `css_pixels`, a high-DPI frame is scaled down
+    /// to CSS pixels (box filter), which is what vision models need and a quarter of the size at 2x.
+    pub fn screenshot_png(&self, tab: TabId, css_pixels: bool) -> Result<(Vec<u8>, u32, u32), String> {
+        let t = self.tab(tab)?;
+        let frame = t.page.frame.borrow();
         if frame.width == 0 {
             return Err("no frame painted yet".into());
         }
-        let mut rgba = frame.bgra.clone();
-        for px in rgba.as_chunks_mut::<4>().0 {
-            px.swap(0, 2);
+        let scale = t.page.viewport.get().map_or(1.0, |vp| vp.scale);
+        let factor = if css_pixels { scale.round().max(1.0) as u32 } else { 1 };
+        let (w, h) = (frame.width / factor, frame.height / factor);
+        let mut rgba = vec![0u8; (w * h * 4) as usize];
+        let n = factor * factor;
+        for y in 0..h {
+            for x in 0..w {
+                let mut acc = [0u32; 4];
+                for dy in 0..factor {
+                    for dx in 0..factor {
+                        let i = (((y * factor + dy) * frame.width + x * factor + dx) * 4) as usize;
+                        for c in 0..4 {
+                            acc[c] += frame.bgra[i + c] as u32;
+                        }
+                    }
+                }
+                let o = ((y * w + x) * 4) as usize;
+                // BGRA to RGBA.
+                rgba[o] = (acc[2] / n) as u8;
+                rgba[o + 1] = (acc[1] / n) as u8;
+                rgba[o + 2] = (acc[0] / n) as u8;
+                rgba[o + 3] = (acc[3] / n) as u8;
+            }
         }
         let mut png = Vec::new();
-        let mut enc = png::Encoder::new(&mut png, frame.width, frame.height);
+        let mut enc = png::Encoder::new(&mut png, w, h);
         enc.set_color(png::ColorType::Rgba);
         enc.set_depth(png::BitDepth::Eight);
         let mut writer = enc.write_header().map_err(|e| e.to_string())?;
         writer.write_image_data(&rgba).map_err(|e| e.to_string())?;
         writer.finish().map_err(|e| e.to_string())?;
-        Ok((png, frame.width, frame.height))
+        Ok((png, w, h))
     }
 
     // --- driving -----------------------------------------------------------------------------

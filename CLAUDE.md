@@ -49,6 +49,8 @@ aren't drawn (keyboard selection works).
   value, which can differ from CEF's C++ default. Example: `on_before_resource_load` defaults to `RV_CANCEL`, so a
   `ResourceRequestHandler` without that override aborts every request (`ERR_ABORTED`). Check the zero default of each
   method on a handler you add.
+* Request contexts (one per profile) initialize asynchronously; `Runtime::open_tab` returns `NOT_READY` until
+  `on_request_context_initialized`, and callers retry. Creating a browser on an uninitialized context fails.
 * Page access goes through in-process DevTools calls (`engine::devtools`, `SendDevToolsMessage`, results via a
   message observer): snapshot from `Accessibility.getFullAXTree`, clicks on references via
   `DOM.scrollIntoViewIfNeeded` + `DOM.getContentQuads` (works for text nodes too) and host mouse events, scripts via
@@ -107,6 +109,11 @@ cargo run -p ghostpane-macos-bundle     # builds ghostpane and target/bundle/gho
 target/bundle/ghostpane.app/Contents/MacOS/ghostpane [--show] URL < commands.txt
 ```
 
+`ghostpane mcp [--profiles DIR]` serves the browser tools over MCP on stdin/stdout (`crates/mcp`; stdout belongs to
+the protocol, so nothing else may print there). Register it in Claude Code with an absolute profiles directory, e.g.
+`claude mcp add ghostpane -- $PWD/target/bundle/ghostpane.app/Contents/MacOS/ghostpane mcp --profiles $PWD/profiles`.
+Without arguments, ghostpane reads development commands from stdin instead.
+
 The binary only runs from the bundle (it loads the framework relative to itself). Commands come one per line on stdin
 (`ghostpane --help`) and act on the active tab (`tab-new`, `tab ID`, `tabs`, `tab-close`; `snapshot [PATH]`,
 `click-ref eN`, `type-ref eN TEXT`, `eval EXPR` in an isolated world); results and events go to
@@ -117,7 +124,8 @@ that window (`screencapture -l <window id>`), never the whole screen (the develo
 
 ## Testing
 
-* `bench/local/` is a local smoke test (no network beyond 127.0.0.1); run it after engine changes.
+* `bench/local/` is a local smoke test (no network beyond 127.0.0.1); run it after engine changes, and
+  `bench/local/mcp_smoke.py` after changes to the MCP tools (it calls every tool over stdio).
 * `bench/fingerprint/` compares ghostpane's fingerprint with installed Chrome (local only); run it after changes
   that touch what the page can observe.
 * Hit real sites sparingly (a handful of requests, no loops), especially protected ones: getting rate limited or
@@ -128,7 +136,7 @@ that window (`screencapture -l <window id>`), never the whole screen (the develo
   `profiles/<name>`, the global context uses `profiles/default`. Profiles created before 2026-12-04 kept their data in
   `profiles/<name>/Default/` and start empty under the new layout (sites ask for consent again).
 
-## Layout (`engine`, `core`, `ui` and `cli` exist; the rest is planned)
+## Layout (`engine`, `core`, `mcp`, `ui` and `cli` exist; the rest is planned)
 
 ```
 crates/engine/     CEF integration: app, browser hosts, OSR, input, request/response handlers, devtools calls

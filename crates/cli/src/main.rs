@@ -1,29 +1,36 @@
-//! ghostpane: off-screen CEF browsers driven by line commands on stdin, with an optional window that
-//! can be opened and closed without touching the session.
+//! ghostpane: off-screen CEF browsers, with an optional window that can be opened and closed without
+//! touching the session. Two front ends:
 //!
-//! One session (profile) per process here; tabs can be opened, switched and closed. The window shows
-//! the active tab. The same binary is the CEF subprocess entry point (renderer, GPU, utility helpers).
+//! - `ghostpane mcp`: an MCP server on stdin/stdout for agents (see `ghostpane-mcp`);
+//! - `ghostpane [URL]`: line commands on stdin, one session, for development and scripts.
+//!
+//! The same binary is the CEF subprocess entry point (renderer, GPU, utility helpers).
+
+mod window;
 
 use ghostpane_core::{Event, OpId, OpOutput, Runtime, SessionId, TabId};
 use ghostpane_engine::Engine;
-use ghostpane_engine::browser::{EngineEvent, Viewport};
-use ghostpane_engine::cef::{ImplBrowserHost, PaintElementType};
-use ghostpane_engine::input;
-use ghostpane_ui::{Gpu, View};
+use ghostpane_engine::browser::EngineEvent;
+use ghostpane_mcp::bridge::{self, Call, Request};
+use ghostpane_mcp::{Handled, Host};
+use serde_json::Value;
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
+use window::WindowHost;
 use winit::application::ApplicationHandler;
-use winit::dpi::LogicalSize;
-use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::platform::pump_events::{EventLoopExtPumpEvents, PumpStatus};
-use winit::window::{Window, WindowId};
+use winit::window::WindowId;
 
-const USAGE: &str = "usage: ghostpane [--show] [--profile NAME] [--size WxH] [URL]
+const USAGE: &str = "usage: ghostpane mcp [--show] [--profile NAME] [--profiles DIR] [--size WxH]
+       ghostpane [--show] [--profile NAME] [--profiles DIR] [--size WxH] [URL]
+
+`ghostpane mcp` serves the browser tools over MCP on stdin/stdout (profile default: mcp).
+Profiles live in DIR (default: $GHOSTPANE_PROFILES, else ./profiles).
 
 Commands on stdin, one per line (coordinates in CSS pixels, for the active tab):
   goto URL | show | hide | click X Y | move X Y | type TEXT | press KEY | scroll DY [DX]
@@ -45,6 +52,8 @@ fn main() -> ExitCode {
 }
 
 struct Options {
+    mcp: bool,
+    profiles: Option<PathBuf>,
     url: String,
     show: bool,
     profile: String,
@@ -54,16 +63,23 @@ struct Options {
 impl Options {
     fn parse() -> Result<Self, String> {
         let mut opts = Options {
+            mcp: false,
+            profiles: std::env::var_os("GHOSTPANE_PROFILES").map(PathBuf::from),
             url: "about:blank".into(),
             show: false,
-            profile: "spike".into(),
+            profile: String::new(),
             size: (1280, 800),
         };
-        let mut it = std::env::args().skip(1);
+        let mut it = std::env::args().skip(1).peekable();
+        if it.peek().is_some_and(|a| a == "mcp") {
+            it.next();
+            opts.mcp = true;
+        }
         while let Some(arg) = it.next() {
             match arg.as_str() {
                 "--show" => opts.show = true,
                 "--profile" => opts.profile = it.next().ok_or("--profile needs a name")?,
+                "--profiles" => opts.profiles = Some(it.next().ok_or("--profiles needs a directory")?.into()),
                 "--size" => {
                     let v = it.next().ok_or("--size needs WxH")?;
                     let (w, h) = v.split_once('x').ok_or("--size needs WxH")?;
@@ -77,12 +93,19 @@ impl Options {
                 s => opts.url = s.to_string(),
             }
         }
+        if opts.profile.is_empty() {
+            opts.profile = if opts.mcp { "mcp" } else { "spike" }.into();
+        }
         Ok(opts)
     }
 }
 
 fn run_browser(opts: Options) -> ExitCode {
-    let profiles_dir = std::env::current_dir().expect("no cwd").join("profiles");
+    let cwd = std::env::current_dir().expect("no cwd");
+    let profiles_dir = match &opts.profiles {
+        Some(dir) => cwd.join(dir),
+        None => cwd.join("profiles"),
+    };
     let engine = match Engine::start(&profiles_dir) {
         Ok(engine) => engine,
         Err(e) => {
@@ -91,6 +114,9 @@ fn run_browser(opts: Options) -> ExitCode {
         }
     };
     let mut runtime = Runtime::new(engine.profiles_dir());
+    if opts.mcp {
+        return run_mcp(engine, runtime, opts);
+    }
     let session = match runtime.open_session(&opts.profile) {
         Ok(session) => session,
         Err(e) => {
@@ -142,6 +168,131 @@ fn spawn_stdin_reader() -> Receiver<String> {
         }
     });
     rx
+}
+
+// ---------------------------------------------------------------------------------------------
+// MCP front end
+
+fn run_mcp(engine: Engine, runtime: Runtime, opts: Options) -> ExitCode {
+    let (bridge, calls) = bridge::channel();
+    let _server = ghostpane_mcp::spawn_stdio_server(bridge);
+    eprintln!("ghostpane MCP server on stdio, profile {}", opts.profile);
+    let mut app = McpApp {
+        host: Host::new(runtime, &opts.profile, opts.size),
+        calls,
+        window: WindowHost::default(),
+        shown_tab: None,
+        show_requested: opts.show,
+        size: opts.size,
+        quitting: None,
+    };
+    let mut event_loop = match EventLoop::new() {
+        Ok(event_loop) => Some(event_loop),
+        Err(e) => {
+            eprintln!("no display ({e}): running without a window");
+            None
+        }
+    };
+    loop {
+        engine.do_work();
+        match event_loop.as_mut() {
+            Some(event_loop) => {
+                if let PumpStatus::Exit(_) = event_loop.pump_app_events(Some(Duration::ZERO), &mut app) {
+                    break;
+                }
+            }
+            None => app.tick(None),
+        }
+        if app.finished() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(8));
+    }
+    drop(app);
+    engine.shutdown();
+    ExitCode::SUCCESS
+}
+
+struct McpApp {
+    host: Host,
+    calls: Receiver<Call>,
+    window: WindowHost,
+    /// The tab the window shows.
+    shown_tab: Option<TabId>,
+    /// `--show`: open the window with the first tab.
+    show_requested: bool,
+    size: (u32, u32),
+    quitting: Option<Instant>,
+}
+
+impl McpApp {
+    fn finished(&self) -> bool {
+        self.quitting
+            .is_some_and(|t| self.host.runtime.all_closed() || t.elapsed() > Duration::from_secs(3))
+    }
+
+    fn tick(&mut self, event_loop: Option<&ActiveEventLoop>) {
+        self.host.tick();
+        if self.quitting.is_some() {
+            return;
+        }
+        // The shown tab went away: follow the newest one.
+        if self.shown_tab.is_some_and(|t| self.host.runtime.tab(t).is_err()) {
+            self.shown_tab = self.host.runtime.tabs().last().map(|t| t.id);
+            self.window.follow(&mut self.host.runtime, self.shown_tab);
+        }
+        if self.show_requested
+            && let (Some(event_loop), Some(tab)) = (event_loop, self.host.runtime.tabs().last().map(|t| t.id))
+        {
+            self.show_requested = false;
+            self.shown_tab = Some(tab);
+            if let Err(e) = self.window.show(event_loop, &mut self.host.runtime, Some(tab), self.size) {
+                eprintln!("{e}");
+            }
+        }
+        while let Ok(Call { request, reply }) = self.calls.try_recv() {
+            let answer = match self.host.handle(request) {
+                Handled::Reply(r) => r,
+                Handled::Window(Request::Show { tab }) => self.show(event_loop, tab),
+                Handled::Window(_) => {
+                    self.window.hide();
+                    Ok(Value::Null)
+                }
+                Handled::Shutdown => {
+                    self.window.hide();
+                    self.host.runtime.close_all();
+                    self.quitting = Some(Instant::now());
+                    Ok(Value::Null)
+                }
+            };
+            let _ = reply.send(answer);
+        }
+    }
+
+    fn show(&mut self, event_loop: Option<&ActiveEventLoop>, tab: Option<TabId>) -> Result<Value, String> {
+        let event_loop = event_loop.ok_or("no display: the window is unavailable")?;
+        let tab = match tab {
+            Some(tab) => tab,
+            None => self.host.runtime.tabs().last().map(|t| t.id).ok_or("no open tab")?,
+        };
+        self.host.runtime.tab(tab)?;
+        self.shown_tab = Some(tab);
+        self.window.show(event_loop, &mut self.host.runtime, Some(tab), self.size)?;
+        Ok(Value::Null)
+    }
+}
+
+impl ApplicationHandler for McpApp {
+    fn resumed(&mut self, _event_loop: &ActiveEventLoop) {}
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        self.tick(Some(event_loop));
+        self.window.redraw_if_needed(&self.host.runtime, self.shown_tab);
+    }
+
+    fn window_event(&mut self, _event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        self.window.handle_event(&mut self.host.runtime, self.shown_tab, event);
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -303,10 +454,7 @@ struct Controller {
     rx: Receiver<String>,
     commands: VecDeque<Command>,
     block: Option<Block>,
-    gpu: Option<Gpu>,
-    view: Option<View>,
-    /// Last cursor position of the user's own mouse in the window (CSS pixels).
-    user_cursor: (i32, i32),
+    window: WindowHost,
     quitting: Option<Instant>,
 }
 
@@ -325,9 +473,7 @@ impl Controller {
             rx,
             commands,
             block: None,
-            gpu: None,
-            view: None,
-            user_cursor: (0, 0),
+            window: WindowHost::default(),
             quitting: None,
         }
     }
@@ -346,27 +492,7 @@ impl Controller {
     /// Makes `tab` the active one: the window, if shown, follows it.
     fn activate(&mut self, tab: Option<TabId>) {
         self.active = tab;
-        let Some(view) = self.view.as_mut() else { return };
-        view.invalidate();
-        let scale = view.window.scale_factor() as f32;
-        if let Some(tab) = tab {
-            self.fit_to_window(tab, scale);
-        }
-    }
-
-    /// Gives the tab the window's size and scale, so its frames map 1:1 onto the window's pixels.
-    fn fit_to_window(&mut self, tab: TabId, scale: f32) {
-        let Some(view) = self.view.as_ref() else { return };
-        let logical = view.window.inner_size().to_logical::<f64>(scale as f64);
-        if logical.width >= 1.0 && logical.height >= 1.0 {
-            let vp = Viewport { width: logical.width as u32, height: logical.height as u32, scale };
-            let _ = self.runtime.set_viewport(tab, vp);
-        }
-        if let Ok(t) = self.runtime.tab(tab)
-            && let Some(host) = t.host()
-        {
-            host.invalidate(PaintElementType::VIEW);
-        }
+        self.window.follow(&mut self.runtime, tab);
     }
 
     fn poll_stdin(&mut self) {
@@ -419,13 +545,13 @@ impl Controller {
             }
             Command::Show => match event_loop {
                 Some(event_loop) => {
-                    self.show(event_loop)?;
+                    self.window.show(event_loop, &mut self.runtime, self.active, self.opts.size)?;
                     println!("ok show");
                 }
                 None => return Err("show: no display".into()),
             },
             Command::Hide => {
-                self.view = None;
+                self.window.hide();
                 println!("ok hide");
             }
             Command::Click(x, y) => {
@@ -454,7 +580,7 @@ impl Controller {
             }
             Command::WaitInput => self.block = Some(Block::Input(self.active_tab()?)),
             Command::Shot(path) => {
-                let (png, w, h) = self.runtime.screenshot_png(self.active_tab()?)?;
+                let (png, w, h) = self.runtime.screenshot_png(self.active_tab()?, false)?;
                 std::fs::write(&path, png).map_err(|e| format!("shot: {e}"))?;
                 println!("ok shot {w}x{h} {}", path.display());
             }
@@ -536,7 +662,7 @@ impl Controller {
             }
             Command::Quit => {
                 println!("ok quit");
-                self.view = None;
+                self.window.hide();
                 self.runtime.close_all();
                 self.quitting = Some(Instant::now());
             }
@@ -544,37 +670,19 @@ impl Controller {
         Ok(())
     }
 
-    fn show(&mut self, event_loop: &ActiveEventLoop) -> Result<(), String> {
-        if self.view.is_some() {
-            return Ok(());
-        }
-        let (width, height) = self
-            .active
-            .and_then(|t| self.runtime.tab(t).ok())
-            .and_then(|t| t.page().viewport.get())
-            .map_or(self.opts.size, |vp| (vp.width, vp.height));
-        let attrs = Window::default_attributes()
-            .with_title("ghostpane")
-            .with_inner_size(LogicalSize::new(width, height));
-        let window = Arc::new(event_loop.create_window(attrs).map_err(|e| format!("show: {e}"))?);
-        let gpu = self.gpu.get_or_insert_with(Gpu::new);
-        self.view = Some(View::new(gpu, window.clone()));
-        if let Some(tab) = self.active {
-            self.fit_to_window(tab, window.scale_factor() as f32);
-        }
-        window.focus_window();
-        window.request_redraw();
-        Ok(())
-    }
-
     /// One round of work: create the first tab, take commands, send due input, report events.
     fn tick(&mut self, event_loop: Option<&ActiveEventLoop>) {
         if !self.started {
-            self.started = true;
             let url = self.opts.url.clone();
             match self.open_tab(&url) {
-                Ok(_) => println!("event browser-created"),
+                Ok(_) => {
+                    self.started = true;
+                    println!("event browser-created");
+                }
+                // The profile starts asynchronously: try again next round.
+                Err(e) if e == ghostpane_core::NOT_READY => {}
                 Err(e) => {
+                    self.started = true;
                     eprintln!("cannot open the first tab: {e}");
                     self.quitting = Some(Instant::now());
                 }
@@ -603,16 +711,6 @@ impl Controller {
         }
     }
 
-    fn css(&self, physical: winit::dpi::PhysicalPosition<f64>) -> (i32, i32) {
-        let scale = self.view.as_ref().map_or(1.0, |v| v.window.scale_factor());
-        ((physical.x / scale) as i32, (physical.y / scale) as i32)
-    }
-
-    fn user_step(&mut self, step: input::Step) {
-        if let Some(tab) = self.active {
-            let _ = self.runtime.send_user_step(tab, step);
-        }
-    }
 }
 
 impl ApplicationHandler for Controller {
@@ -620,87 +718,12 @@ impl ApplicationHandler for Controller {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         self.tick(Some(event_loop));
-        let Some(tab) = self.active.and_then(|t| self.runtime.tab(t).ok()) else { return };
-        if let Some(view) = &self.view
-            && view.needs_upload(&tab.page().frame.borrow())
-        {
-            view.window.request_redraw();
-        }
+        self.window.redraw_if_needed(&self.runtime, self.active);
     }
 
     fn window_event(&mut self, _event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
-        match event {
-            WindowEvent::CloseRequested => {
-                // Closing the window only hides the session.
-                self.view = None;
-                println!("event hidden");
-            }
-            WindowEvent::RedrawRequested => {
-                let Some(tab) = self.active.and_then(|t| self.runtime.tab(t).ok()) else { return };
-                if let (Some(view), Some(gpu)) = (self.view.as_mut(), self.gpu.as_mut()) {
-                    view.render(gpu, &tab.page().frame.borrow());
-                }
-            }
-            WindowEvent::Resized(size) => {
-                let (Some(view), Some(gpu)) = (self.view.as_mut(), self.gpu.as_ref()) else {
-                    return;
-                };
-                view.resize(gpu, size.width, size.height);
-                let scale = view.window.scale_factor() as f32;
-                if let Some(tab) = self.active {
-                    self.fit_to_window(tab, scale);
-                }
-            }
-            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
-                if let Some(tab) = self.active {
-                    self.fit_to_window(tab, scale_factor as f32);
-                }
-            }
-            // User takeover: the user's own input travels the same host-event path.
-            WindowEvent::CursorMoved { position, .. } => {
-                let (x, y) = self.css(position);
-                self.user_cursor = (x, y);
-                self.user_step(input::Step::MouseMove { x, y, modifiers: 0 });
-            }
-            WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
-                let (x, y) = self.user_cursor;
-                self.user_step(match state {
-                    ElementState::Pressed => input::Step::MouseDown { x, y },
-                    ElementState::Released => input::Step::MouseUp { x, y },
-                });
-            }
-            WindowEvent::MouseWheel { delta, .. } => {
-                let (dx, dy) = match delta {
-                    MouseScrollDelta::LineDelta(x, y) => ((x * 40.0) as i32, (y * 40.0) as i32),
-                    MouseScrollDelta::PixelDelta(p) => {
-                        let scale = self.view.as_ref().map_or(1.0, |v| v.window.scale_factor());
-                        ((p.x / scale) as i32, (p.y / scale) as i32)
-                    }
-                };
-                let (x, y) = self.user_cursor;
-                self.user_step(input::Step::Wheel { x, y, dx, dy });
-            }
-            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
-                use winit::keyboard::{Key, NamedKey};
-                let events = match &event.logical_key {
-                    Key::Named(NamedKey::Enter) => input::named_key_events("enter"),
-                    Key::Named(NamedKey::Tab) => input::named_key_events("tab"),
-                    Key::Named(NamedKey::Backspace) => input::named_key_events("backspace"),
-                    Key::Named(NamedKey::Escape) => input::named_key_events("escape"),
-                    Key::Named(NamedKey::ArrowLeft) => input::named_key_events("left"),
-                    Key::Named(NamedKey::ArrowRight) => input::named_key_events("right"),
-                    Key::Named(NamedKey::ArrowUp) => input::named_key_events("up"),
-                    Key::Named(NamedKey::ArrowDown) => input::named_key_events("down"),
-                    _ => event
-                        .text
-                        .as_ref()
-                        .map(|t| t.chars().flat_map(input::char_key_events).collect()),
-                };
-                if let (Some(events), Some(tab)) = (events, self.active) {
-                    let _ = self.runtime.send_keys_now(tab, events);
-                }
-            }
-            _ => {}
+        if self.window.handle_event(&mut self.runtime, self.active, event) {
+            println!("event hidden");
         }
     }
 }
