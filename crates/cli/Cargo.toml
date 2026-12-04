@@ -18,12 +18,7 @@ helper_name = "ghostpane"
 resources_path = "../../packaging/macos-bundle/resources"
 
 [dependencies]
-cef = { workspace = true, features = ["sandbox"] }
+ghostpane-engine.workspace = true
+ghostpane-ui.workspace = true
 winit.workspace = true
-wgpu.workspace = true
-pollster.workspace = true
 png.workspace = true
-
-[target.'cfg(target_os = "macos")'.dependencies]
-objc2-foundation.workspace = true
-objc2-app-kit.workspace = true

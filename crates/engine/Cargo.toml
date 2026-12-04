@@ -1,0 +1,15 @@
+[package]
+name = "ghostpane-engine"
+description = "CEF integration: process start-up, off-screen browsers, host input, network capture"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+cef = { workspace = true, features = ["sandbox"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-foundation.workspace = true
+objc2-app-kit.workspace = true

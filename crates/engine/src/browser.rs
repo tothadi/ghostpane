@@ -54,7 +54,43 @@ pub type NetStore = Arc<Mutex<Vec<Captured>>>;
 /// Bodies above this size are cut off (the page still receives the full body).
 const MAX_BODY: usize = 16 * 1024 * 1024;
 
-pub fn build_client(page: std::rc::Rc<PageState>, display: Display, net: NetStore) -> Client {
+/// Creates an off-screen browser for `url`, rendering into `page` and capturing into `net`.
+pub fn create_browser(
+    url: &str,
+    page: std::rc::Rc<PageState>,
+    display: Display,
+    net: NetStore,
+) -> Option<Browser> {
+    let window_info = WindowInfo {
+        windowless_rendering_enabled: 1,
+        ..Default::default()
+    };
+    let settings = BrowserSettings {
+        // CEF's maximum for software OSR; Chrome ticks at the display rate (60 Hz or more).
+        windowless_frame_rate: 60,
+        // OSR defaults to a transparent background; Chrome paints opaque white.
+        background_color: 0xFFFF_FFFF,
+        ..Default::default()
+    };
+    let mut client = build_client(page, display, net);
+    let browser = browser_host_create_browser_sync(
+        Some(&window_info),
+        Some(&mut client),
+        Some(&CefString::from(url)),
+        Some(&settings),
+        None,
+        None,
+    )?;
+    if let Some(host) = browser.host() {
+        // Rendering never stops when no window is shown: hidden pages throttle timers and
+        // report document.visibilityState = "hidden".
+        host.was_hidden(0);
+        host.set_focus(1);
+    }
+    Some(browser)
+}
+
+fn build_client(page: std::rc::Rc<PageState>, display: Display, net: NetStore) -> Client {
     GpClient::new(
         GpRenderHandler::new(page.clone(), display),
         GpLoadHandler::new(page.clone()),

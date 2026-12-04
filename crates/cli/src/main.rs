@@ -1,17 +1,14 @@
-//! ghostpane M0 spike: one off-screen CEF browser, driven by line commands on stdin, with an optional
+//! ghostpane: one off-screen CEF browser, driven by line commands on stdin, with an optional
 //! window that can be opened and closed without touching the session.
 //!
 //! The same binary is the CEF subprocess entry point (renderer, GPU, utility helpers).
 
-mod browser;
-mod display;
-mod input;
-mod view;
-
-use browser::{NetStore, PageState, Viewport};
-use display::Display;
-use cef::*;
-use input::Scheduler;
+use ghostpane_engine::browser::{self, NetStore, PageState, Viewport};
+use ghostpane_engine::cef::*;
+use ghostpane_engine::display::Display;
+use ghostpane_engine::input::{self, Scheduler};
+use ghostpane_engine::Engine;
+use ghostpane_ui::{Gpu, View};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -19,7 +16,6 @@ use std::rc::Rc;
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use view::{Gpu, View};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
@@ -34,48 +30,16 @@ Commands on stdin, one per line (coordinates in CSS pixels):
   wait MS | wait-load | wait-input | shot PATH | net | net-get ID [PATH] | quit";
 
 fn main() -> ExitCode {
-    let args = args::Args::new();
-    if std::env::args().any(|a| a.starts_with("--type=")) {
-        run_subprocess(&args)
-    } else {
-        match Options::parse() {
-            Ok(opts) => run_browser(&args, opts),
-            Err(msg) => {
-                eprintln!("{msg}\n\n{USAGE}");
-                ExitCode::from(2)
-            }
+    if ghostpane_engine::is_subprocess() {
+        return ExitCode::from(ghostpane_engine::run_subprocess().clamp(0, 255) as u8);
+    }
+    match Options::parse() {
+        Ok(opts) => run_browser(opts),
+        Err(msg) => {
+            eprintln!("{msg}\n\n{USAGE}");
+            ExitCode::from(2)
         }
     }
-}
-
-fn run_subprocess(args: &args::Args) -> ExitCode {
-    #[cfg(target_os = "macos")]
-    let _sandbox = {
-        let mut sandbox = sandbox::Sandbox::new();
-        sandbox.initialize(args.as_main_args());
-        sandbox
-    };
-    #[cfg(target_os = "macos")]
-    let _loader = load_framework(true);
-    let _ = api_hash(sys::CEF_API_VERSION_LAST, 0);
-    let mut app = GpApp::new();
-    let code = execute_process(
-        Some(args.as_main_args()),
-        Some(&mut app),
-        std::ptr::null_mut(),
-    );
-    ExitCode::from(code.clamp(0, 255) as u8)
-}
-
-#[cfg(target_os = "macos")]
-fn load_framework(helper: bool) -> library_loader::LibraryLoader {
-    let exe = std::env::current_exe().expect("no current exe");
-    let loader = library_loader::LibraryLoader::new(&exe, helper);
-    assert!(
-        loader.load(),
-        "cannot load the CEF framework (run ghostpane from its .app bundle)"
-    );
-    loader
 }
 
 struct Options {
@@ -118,51 +82,19 @@ impl Options {
     }
 }
 
-fn run_browser(args: &args::Args, opts: Options) -> ExitCode {
-    #[cfg(target_os = "macos")]
-    let _loader = load_framework(false);
-    let _ = api_hash(sys::CEF_API_VERSION_LAST, 0);
-
-    let mut app = GpApp::new();
-    let code = execute_process(
-        Some(args.as_main_args()),
-        Some(&mut app),
-        std::ptr::null_mut(),
-    );
-    assert_eq!(code, -1, "browser process expected");
-
+fn run_browser(opts: Options) -> ExitCode {
     let profile_dir = std::env::current_dir()
         .expect("no cwd")
         .join("profiles")
         .join(&opts.profile);
-    std::fs::create_dir_all(&profile_dir).expect("cannot create profile directory");
-    let profile = CefString::from(profile_dir.to_string_lossy().as_ref());
-    // Same UI locale and Accept-Language as Chrome on this machine (e.g. `hu-HU` and
-    // `hu-HU,hu,en-US,en`), instead of CEF's en-US default.
-    let languages = display::preferred_languages();
-    let settings = Settings {
-        locale: CefString::from(languages[0].as_str()),
-        accept_language_list: CefString::from(display::accept_language_list(&languages).as_str()),
-        windowless_rendering_enabled: 1,
-        external_message_pump: 1,
-        // Our own switches only (see on_before_command_line_processing); nothing from argv.
-        command_line_args_disabled: 1,
-        root_cache_path: profile.clone(),
-        cache_path: profile,
-        persist_session_cookies: 1,
-        ..Default::default()
+    let engine = match Engine::start(&profile_dir) {
+        Ok(engine) => engine,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::FAILURE;
+        }
     };
-    if initialize(
-        Some(args.as_main_args()),
-        Some(&settings),
-        Some(&mut app),
-        std::ptr::null_mut(),
-    ) != 1
-    {
-        eprintln!("CEF initialization failed");
-        return ExitCode::FAILURE;
-    }
-    eprintln!("profile: {}", profile_dir.display());
+    eprintln!("profile: {}", engine.profile_dir().display());
 
     let rx = spawn_stdin_reader();
     let mut controller = Controller::new(opts, rx);
@@ -176,7 +108,7 @@ fn run_browser(args: &args::Args, opts: Options) -> ExitCode {
         }
     };
     loop {
-        do_message_loop_work();
+        engine.do_work();
         match event_loop.as_mut() {
             Some(event_loop) => {
                 if let PumpStatus::Exit(_) =
@@ -192,7 +124,7 @@ fn run_browser(args: &args::Args, opts: Options) -> ExitCode {
         }
         std::thread::sleep(Duration::from_millis(8));
     }
-    shutdown();
+    engine.shutdown();
     ExitCode::SUCCESS
 }
 
@@ -207,68 +139,6 @@ fn spawn_stdin_reader() -> Receiver<String> {
         }
     });
     rx
-}
-
-// ---------------------------------------------------------------------------------------------
-// CEF application
-
-wrap_app! {
-    struct GpApp;
-
-    impl App {
-        fn on_before_command_line_processing(
-            &self,
-            _process_type: Option<&CefStringUtf16>,
-            command_line: Option<&mut CommandLine>,
-        ) {
-            let Some(cl) = command_line else { return };
-            // Never a remote-debugging port or automation switches: see CLAUDE.md.
-            cl.append_switch(Some(&"no-startup-window".into()));
-            cl.append_switch(Some(&"noerrdialogs".into()));
-            cl.append_switch(Some(&"hide-crash-restore-bubble".into()));
-            // Spike only: avoids the macOS keychain prompt; cookies are encrypted with a fixed key.
-            cl.append_switch(Some(&"use-mock-keychain".into()));
-            // CEF answers every media permission check with "allowed" (libcef media_access_query.cc,
-            // CheckMediaAccessPermission), so enumerateDevices would list every camera, microphone
-            // and speaker before any permission, unlike Chrome. This content switch makes the check
-            // answer "not allowed" instead; getUserMedia is then denied at once, as for a user who
-            // blocked capture. Replace with a CEF patch if we move to a custom build.
-            cl.append_switch_with_value(
-                Some(&"use-fake-ui-for-media-stream".into()),
-                Some(&"deny".into()),
-            );
-            // Linux without a display server: Chromium's headless Ozone platform instead of X11 or
-            // Wayland, which would fail to initialize (rendering is off-screen anyway). ANGLE's
-            // default GL backend also wants an X display, so it runs on Vulkan: the real GPU if
-            // there is one, CEF's bundled SwiftShader otherwise.
-            #[cfg(target_os = "linux")]
-            if std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none() {
-                cl.append_switch_with_value(Some(&"ozone-platform".into()), Some(&"headless".into()));
-                cl.append_switch_with_value(Some(&"use-angle".into()), Some(&"vulkan".into()));
-                cl.append_switch_with_value(Some(&"enable-features".into()), Some(&"Vulkan".into()));
-            }
-            // Development only: extra Chromium switches for experiments, e.g. GPU backends on Linux
-            // ("use-angle=vulkan enable-features=Vulkan"). Control-layer switches stay forbidden.
-            if let Ok(extra) = std::env::var("GHOSTPANE_CHROMIUM_SWITCHES") {
-                for switch in extra.split_whitespace() {
-                    let (name, value) = switch.split_once('=').unwrap_or((switch, ""));
-                    let name = name.trim_start_matches('-');
-                    if name.contains("remote-debugging") || name == "enable-automation" {
-                        eprintln!("ignoring forbidden switch {name}");
-                        continue;
-                    }
-                    if value.is_empty() {
-                        cl.append_switch(Some(&name.into()));
-                    } else {
-                        cl.append_switch_with_value(Some(&name.into()), Some(&value.into()));
-                    }
-                }
-            }
-            if std::env::var_os("GHOSTPANE_CEF_LOG").is_some() {
-                cl.append_switch_with_value(Some(&"enable-logging".into()), Some(&"stderr".into()));
-            }
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -411,37 +281,13 @@ impl Controller {
     }
 
     fn create_browser(&mut self) {
-        let window_info = WindowInfo {
-            windowless_rendering_enabled: 1,
-            ..Default::default()
-        };
-        let settings = BrowserSettings {
-            // CEF's maximum for software OSR; Chrome ticks at the display rate (60 Hz or more).
-            windowless_frame_rate: 60,
-            // OSR defaults to a transparent background; Chrome paints opaque white.
-            background_color: 0xFFFF_FFFF,
-            ..Default::default()
-        };
-        let mut client = browser::build_client(self.page.clone(), self.display, self.net.clone());
-        let browser = browser_host_create_browser_sync(
-            Some(&window_info),
-            Some(&mut client),
-            Some(&CefString::from(self.opts.url.as_str())),
-            Some(&settings),
-            None,
-            None,
-        );
+        let browser =
+            browser::create_browser(&self.opts.url, self.page.clone(), self.display, self.net.clone());
         let Some(browser) = browser else {
             eprintln!("cannot create browser");
             self.quitting = Some(Instant::now());
             return;
         };
-        if let Some(host) = browser.host() {
-            // Rendering never stops when no window is shown: hidden pages throttle timers and
-            // report document.visibilityState = "hidden".
-            host.was_hidden(0);
-            host.set_focus(1);
-        }
         self.browser = Some(browser);
         println!("event browser-created");
     }

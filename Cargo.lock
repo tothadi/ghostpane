@@ -837,13 +837,19 @@ dependencies = [
 name = "ghostpane-cli"
 version = "0.0.1"
 dependencies = [
+ "ghostpane-engine",
+ "ghostpane-ui",
+ "png",
+ "winit",
+]
+
+[[package]]
+name = "ghostpane-engine"
+version = "0.0.1"
+dependencies = [
  "cef",
  "objc2-app-kit",
  "objc2-foundation 0.2.2",
- "png",
- "pollster",
- "wgpu",
- "winit",
 ]
 
 [[package]]
@@ -851,6 +857,16 @@ name = "ghostpane-macos-bundle"
 version = "0.0.1"
 dependencies = [
  "cef",
+]
+
+[[package]]
+name = "ghostpane-ui"
+version = "0.0.1"
+dependencies = [
+ "ghostpane-engine",
+ "pollster",
+ "wgpu",
+ "winit",
 ]
 
 [[package]]

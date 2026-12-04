@@ -1,0 +1,172 @@
+//! CEF integration: the CEF application and its switches, process start-up and shutdown, browser
+//! handlers (off-screen rendering, page state, network capture), host input and what the page is
+//! told about the machine.
+//!
+//! The same executable is the browser process and every CEF subprocess (renderer, GPU, utility):
+//! call [`is_subprocess`] first and hand over to [`run_subprocess`] when it returns true.
+
+pub mod browser;
+pub mod display;
+pub mod input;
+
+pub use cef;
+
+use cef::*;
+use std::path::{Path, PathBuf};
+
+/// True when this process was started by CEF as one of its subprocesses.
+pub fn is_subprocess() -> bool {
+    std::env::args().any(|a| a.starts_with("--type="))
+}
+
+/// Runs a CEF subprocess (renderer, GPU, utility) and returns its exit code.
+pub fn run_subprocess() -> i32 {
+    let args = args::Args::new();
+    #[cfg(target_os = "macos")]
+    let _sandbox = {
+        let mut sandbox = sandbox::Sandbox::new();
+        sandbox.initialize(args.as_main_args());
+        sandbox
+    };
+    #[cfg(target_os = "macos")]
+    let _loader = load_framework(true);
+    let _ = api_hash(sys::CEF_API_VERSION_LAST, 0);
+    let mut app = GpApp::new();
+    execute_process(Some(args.as_main_args()), Some(&mut app), std::ptr::null_mut())
+}
+
+#[cfg(target_os = "macos")]
+fn load_framework(helper: bool) -> library_loader::LibraryLoader {
+    let exe = std::env::current_exe().expect("no current exe");
+    let loader = library_loader::LibraryLoader::new(&exe, helper);
+    assert!(
+        loader.load(),
+        "cannot load the CEF framework (run ghostpane from its .app bundle)"
+    );
+    loader
+}
+
+/// The initialized browser process. Keep it alive while CEF runs; call [`Engine::shutdown`] after
+/// every browser has closed.
+pub struct Engine {
+    #[cfg(target_os = "macos")]
+    _loader: library_loader::LibraryLoader,
+    _args: args::Args,
+    profile_dir: PathBuf,
+}
+
+impl Engine {
+    /// Initializes CEF for the browser process with its cache and cookies in `profile_dir`.
+    pub fn start(profile_dir: &Path) -> Result<Engine, String> {
+        #[cfg(target_os = "macos")]
+        let loader = load_framework(false);
+        let _ = api_hash(sys::CEF_API_VERSION_LAST, 0);
+        let args = args::Args::new();
+
+        let mut app = GpApp::new();
+        let code = execute_process(Some(args.as_main_args()), Some(&mut app), std::ptr::null_mut());
+        if code != -1 {
+            return Err(format!("expected the browser process, CEF returned {code}"));
+        }
+
+        std::fs::create_dir_all(profile_dir)
+            .map_err(|e| format!("cannot create profile directory: {e}"))?;
+        let profile = CefString::from(profile_dir.to_string_lossy().as_ref());
+        // Same UI locale and Accept-Language as Chrome on this machine (e.g. `hu-HU` and
+        // `hu-HU,hu,en-US,en`), instead of CEF's en-US default.
+        let languages = display::preferred_languages();
+        let settings = Settings {
+            locale: CefString::from(languages[0].as_str()),
+            accept_language_list: CefString::from(display::accept_language_list(&languages).as_str()),
+            windowless_rendering_enabled: 1,
+            external_message_pump: 1,
+            // Our own switches only (see on_before_command_line_processing); nothing from argv.
+            command_line_args_disabled: 1,
+            root_cache_path: profile.clone(),
+            cache_path: profile,
+            persist_session_cookies: 1,
+            ..Default::default()
+        };
+        if initialize(Some(args.as_main_args()), Some(&settings), Some(&mut app), std::ptr::null_mut()) != 1 {
+            return Err("CEF initialization failed".into());
+        }
+        Ok(Engine {
+            #[cfg(target_os = "macos")]
+            _loader: loader,
+            _args: args,
+            profile_dir: profile_dir.to_path_buf(),
+        })
+    }
+
+    pub fn profile_dir(&self) -> &Path {
+        &self.profile_dir
+    }
+
+    /// Runs one round of CEF's message loop (external message pump, on the main thread).
+    pub fn do_work(&self) {
+        do_message_loop_work();
+    }
+
+    pub fn shutdown(self) {
+        shutdown();
+    }
+}
+
+wrap_app! {
+    struct GpApp;
+
+    impl App {
+        fn on_before_command_line_processing(
+            &self,
+            _process_type: Option<&CefStringUtf16>,
+            command_line: Option<&mut CommandLine>,
+        ) {
+            let Some(cl) = command_line else { return };
+            // Never a remote-debugging port or automation switches: see CLAUDE.md.
+            cl.append_switch(Some(&"no-startup-window".into()));
+            cl.append_switch(Some(&"noerrdialogs".into()));
+            cl.append_switch(Some(&"hide-crash-restore-bubble".into()));
+            // Spike only: avoids the macOS keychain prompt; cookies are encrypted with a fixed key.
+            cl.append_switch(Some(&"use-mock-keychain".into()));
+            // CEF answers every media permission check with "allowed" (libcef media_access_query.cc,
+            // CheckMediaAccessPermission), so enumerateDevices would list every camera, microphone
+            // and speaker before any permission, unlike Chrome. This content switch makes the check
+            // answer "not allowed" instead; getUserMedia is then denied at once, as for a user who
+            // blocked capture. Replace with a CEF patch if we move to a custom build.
+            cl.append_switch_with_value(
+                Some(&"use-fake-ui-for-media-stream".into()),
+                Some(&"deny".into()),
+            );
+            // Linux without a display server: Chromium's headless Ozone platform instead of X11 or
+            // Wayland, which would fail to initialize (rendering is off-screen anyway). ANGLE's
+            // default GL backend also wants an X display, so it runs on Vulkan: the real GPU if
+            // there is one, CEF's bundled SwiftShader otherwise.
+            #[cfg(target_os = "linux")]
+            if std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none() {
+                cl.append_switch_with_value(Some(&"ozone-platform".into()), Some(&"headless".into()));
+                cl.append_switch_with_value(Some(&"use-angle".into()), Some(&"vulkan".into()));
+                cl.append_switch_with_value(Some(&"enable-features".into()), Some(&"Vulkan".into()));
+            }
+            // Development only: extra Chromium switches for experiments, e.g. GPU backends on Linux
+            // ("use-angle=vulkan enable-features=Vulkan"). Control-layer switches stay forbidden.
+            if let Ok(extra) = std::env::var("GHOSTPANE_CHROMIUM_SWITCHES") {
+                for switch in extra.split_whitespace() {
+                    let (name, value) = switch.split_once('=').unwrap_or((switch, ""));
+                    let name = name.trim_start_matches('-');
+                    if name.contains("remote-debugging") || name == "enable-automation" {
+                        eprintln!("ignoring forbidden switch {name}");
+                        continue;
+                    }
+                    if value.is_empty() {
+                        cl.append_switch(Some(&name.into()));
+                    } else {
+                        cl.append_switch_with_value(Some(&name.into()), Some(&value.into()));
+                    }
+                }
+            }
+            if std::env::var_os("GHOSTPANE_CEF_LOG").is_some() {
+                cl.append_switch_with_value(Some(&"enable-logging".into()), Some(&"stderr".into()));
+            }
+        }
+    }
+}
