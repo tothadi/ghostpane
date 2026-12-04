@@ -20,6 +20,9 @@ pub struct WindowHost {
     user_cursor: (i32, i32),
     /// The title the window shows (the page's title).
     title: String,
+    /// The agent marks last drawn, and whether they were still animating.
+    marks_seq: u64,
+    animating: bool,
 }
 
 impl WindowHost {
@@ -93,7 +96,7 @@ impl WindowHost {
             self.title = title;
         }
         let Some(t) = tab.and_then(|t| runtime.tab(t).ok()) else { return };
-        if view.needs_upload(&t.page().frame.borrow()) {
+        if self.animating || t.marks().seq != self.marks_seq || view.needs_upload(&t.page().frame.borrow()) {
             view.window.request_redraw();
         }
     }
@@ -109,7 +112,8 @@ impl WindowHost {
             WindowEvent::RedrawRequested => {
                 let Some(t) = tab.and_then(|t| runtime.tab(t).ok()) else { return false };
                 if let (Some(view), Some(gpu)) = (self.view.as_mut(), self.gpu.as_mut()) {
-                    view.render(gpu, &t.page().frame.borrow());
+                    self.animating = view.render(gpu, &t.page().frame.borrow(), Some(t.marks()));
+                    self.marks_seq = t.marks().seq;
                 }
             }
             WindowEvent::Resized(size) => {

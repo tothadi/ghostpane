@@ -9,6 +9,9 @@ publish.workspace = true
 
 [dependencies]
 ghostpane-engine.workspace = true
+ghostpane-core.workspace = true
+egui.workspace = true
+egui-wgpu.workspace = true
 winit.workspace = true
 wgpu.workspace = true
 pollster.workspace = true

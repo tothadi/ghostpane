@@ -212,6 +212,7 @@ fn click_node(node: i64, text: Option<String>) -> Next {
                     }
                     let x = ((quad[0] + quad[2] + quad[4] + quad[6]) / 4.0).round() as i32;
                     let y = ((quad[1] + quad[3] + quad[5] + quad[7]) / 4.0).round() as i32;
+                    rt.mark_target(tab, &quad);
                     if let Err(e) = rt.click(tab, x, y) {
                         return Next::Done(Err(e));
                     }

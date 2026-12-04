@@ -60,6 +60,23 @@ impl Session {
     }
 }
 
+/// What the agent did on a tab lately, for the window's overlay. Positions are CSS pixels in the
+/// viewport. Only the agent's input counts: the user's own input in the window is not marked.
+#[derive(Clone, Debug, Default)]
+pub struct AgentMarks {
+    /// Where the agent's pointer is; `None` until the agent moves it, and after the user moved theirs.
+    pub pointer: Option<(i32, i32)>,
+    /// Recent presses of the agent's mouse button, oldest first.
+    pub clicks: Vec<(Instant, i32, i32)>,
+    /// The element a reference action aims at: when it was measured, and its box (x, y, width, height).
+    pub target: Option<(Instant, [f32; 4])>,
+    /// Changes with every change above.
+    pub seq: u64,
+}
+
+/// Clicks older than this are dropped from [`AgentMarks::clicks`].
+const CLICK_MARK_TTL: Duration = Duration::from_secs(2);
+
 /// Error text of [`Runtime::open_tab`] while the session's profile is still starting: retry shortly.
 pub const NOT_READY: &str = "profile is still starting";
 
@@ -74,6 +91,7 @@ pub struct Tab {
     _devtools: Option<Registration>,
     /// Backend DOM node ids of the last snapshot's references.
     refs: Vec<i64>,
+    marks: AgentMarks,
 }
 
 impl Tab {
@@ -83,6 +101,10 @@ impl Tab {
 
     pub fn host(&self) -> Option<BrowserHost> {
         self.browser.host()
+    }
+
+    pub fn marks(&self) -> &AgentMarks {
+        &self.marks
     }
 
     pub fn title(&self) -> String {
@@ -244,6 +266,7 @@ impl Runtime {
                 closing: false,
                 _devtools: devtools,
                 refs: Vec::new(),
+                marks: AgentMarks::default(),
             },
         );
         Ok(id)
@@ -251,6 +274,17 @@ impl Runtime {
 
     pub fn tab(&self, tab: TabId) -> Result<&Tab, String> {
         self.tabs.get(&tab).filter(|t| !t.closing).ok_or_else(|| format!("no tab {tab}"))
+    }
+
+    /// Marks the element an action aims at (its content quad, CSS pixels) for the overlay.
+    fn mark_target(&mut self, tab: TabId, quad: &[f64]) {
+        let Ok(t) = self.tab_mut(tab) else { return };
+        let xs = [quad[0], quad[2], quad[4], quad[6]];
+        let ys = [quad[1], quad[3], quad[5], quad[7]];
+        let (x0, x1) = (xs.iter().cloned().fold(f64::MAX, f64::min), xs.iter().cloned().fold(f64::MIN, f64::max));
+        let (y0, y1) = (ys.iter().cloned().fold(f64::MAX, f64::min), ys.iter().cloned().fold(f64::MIN, f64::max));
+        t.marks.target = Some((Instant::now(), [x0 as f32, y0 as f32, (x1 - x0) as f32, (y1 - y0) as f32]));
+        t.marks.seq += 1;
     }
 
     fn tab_mut(&mut self, tab: TabId) -> Result<&mut Tab, String> {
@@ -345,6 +379,10 @@ impl Runtime {
         let t = self.tab_mut(tab)?;
         if let Step::MouseMove { x, y, .. } = step {
             t.sched.set_mouse(x, y);
+            // The user's own pointer is on screen now; the agent's shows again when it moves.
+            if t.marks.pointer.take().is_some() {
+                t.marks.seq += 1;
+            }
         }
         if let Some(host) = t.browser.host() {
             if matches!(step, Step::MouseDown { .. }) {
@@ -421,12 +459,26 @@ impl Runtime {
     pub fn tick(&mut self) {
         let now = Instant::now();
         for t in self.tabs.values_mut().filter(|t| !t.closing) {
+            let before = t.marks.clicks.len();
+            t.marks.clicks.retain(|(at, ..)| now.duration_since(*at) < CLICK_MARK_TTL);
+            if t.marks.clicks.len() != before {
+                t.marks.seq += 1;
+            }
             let steps = t.sched.due(now);
             if steps.is_empty() {
                 continue;
             }
             if let Some(host) = t.browser.host() {
                 for step in steps {
+                    match step {
+                        Step::MouseMove { x, y, .. } => t.marks.pointer = Some((x, y)),
+                        Step::MouseDown { x, y } => {
+                            t.marks.pointer = Some((x, y));
+                            t.marks.clicks.push((now, x, y));
+                        }
+                        _ => {}
+                    }
+                    t.marks.seq += 1;
                     step.send(&host, &t.page);
                 }
             }
