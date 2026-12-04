@@ -49,6 +49,16 @@ aren't drawn (keyboard selection works).
   value, which can differ from CEF's C++ default. Example: `on_before_resource_load` defaults to `RV_CANCEL`, so a
   `ResourceRequestHandler` without that override aborts every request (`ERR_ABORTED`). Check the zero default of each
   method on a handler you add.
+* One ghostpane process per profiles root: Chromium's singleton lock (`SingletonLock` -> `host-pid`) makes a second
+  process hand over and exit, printing "Opening in existing browser session" on stdout. `Engine::start` checks the
+  lock and fails with a clear message; give parallel instances (tests, a second agent) their own `--profiles`.
+* MCP mode keeps a duplicate of stdout for the protocol and points fd 1 at stderr before CEF starts, so nothing else
+  (Chromium, subprocesses) can write into the protocol stream.
+* macOS kills (SIGKILL, exit 137, no output) every new launch of a binary that was overwritten in place while an
+  older copy still runs, e.g. an agent's MCP server. The bundler therefore deletes the old `.app` first; after a
+  rebuild, reconnect running MCP clients (`/mcp` in Claude Code).
+* MCP actions on one tab take turns (a per-tab lock in the server): agents send tool calls in parallel, and a click
+  measured while an earlier click is still closing a dialog lands on the dialog.
 * Request contexts (one per profile) initialize asynchronously; `Runtime::open_tab` returns `NOT_READY` until
   `on_request_context_initialized`, and callers retry. Creating a browser on an uninitialized context fails.
 * Page access goes through in-process DevTools calls (`engine::devtools`, `SendDevToolsMessage`, results via a
