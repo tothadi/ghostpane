@@ -298,7 +298,11 @@ wrap_resource_request_handler! {
         ) -> Option<ResponseFilter> {
             let (request, response) = (request?, response?);
             let mime = CefString::from(&response.mime_type()).to_string();
-            if !is_json(&mime) {
+            // JSON from any request, plus the page's own HTML document: many sites embed their data in it
+            // (server-rendered state) instead of fetching it as JSON.
+            let main_document = request.resource_type() == ResourceType::MAIN_FRAME
+                && mime.eq_ignore_ascii_case("text/html");
+            if !is_json(&mime) && !main_document {
                 return None;
             }
             let state = Arc::new(Mutex::new(FilterState {
@@ -308,7 +312,7 @@ wrap_resource_request_handler! {
                 ..Default::default()
             }));
             *self.capture.lock().unwrap() = Some(state.clone());
-            Some(JsonCaptureFilter::new(state))
+            Some(CaptureFilter::new(state))
         }
 
         /// The body is complete only here: the filter cannot tell the end of the stream, because
@@ -325,13 +329,14 @@ wrap_resource_request_handler! {
             let Some(state) = self.capture.lock().unwrap().take() else { return };
             let st = std::mem::take(&mut *state.lock().unwrap());
             if status != UrlrequestStatus::SUCCESS {
-                println!("event json-failed url={}", st.url);
+                println!("event capture-failed url={}", st.url);
                 return;
             }
             let mut net = self.net.lock().unwrap();
             let id = net.len();
+            let kind = if is_json(&st.mime) { "json" } else { "html" };
             println!(
-                "event json id={id} status={} bytes={} url={}",
+                "event {kind} id={id} status={} bytes={} url={}",
                 st.status,
                 st.body.len(),
                 st.url
@@ -365,7 +370,7 @@ struct FilterState {
 }
 
 wrap_response_filter! {
-    struct JsonCaptureFilter {
+    struct CaptureFilter {
         state: Arc<Mutex<FilterState>>,
     }
 
