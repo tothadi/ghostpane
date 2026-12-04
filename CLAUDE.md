@@ -3,10 +3,11 @@
 ghostpane: an agent-first web browser in Rust, Chromium embedded via CEF, headless by default with a live view and
 user takeover on demand. **Read [README.md](README.md) first**: goals, architecture, roadmap.
 
-Status (2026-12-04): M0 done. The spike (`crates/cli`) runs on macOS arm64 and Linux x86_64: headless OSR, show/hide
-without relaunch, trusted click/type, JSON and HTML capture; benchmark and fingerprint results in `bench/`. Windows is
-moved to M4 (CI). Next: M1. Known gaps: on `show` the window doesn't activate itself (macOS); native `<select>` popups
-aren't drawn (keyboard selection works).
+Status (2026-12-04): M1 done. `ghostpane mcp` serves the browser tools to agents over stdio on macOS arm64 and Linux
+x86_64 (also without a display): sessions per profile, tabs, snapshots with references, human-like host input,
+network store, isolated-world eval; end-to-end run in `examples/sofascore/`. M0 benchmark and fingerprint results are
+in `bench/`; Windows is moved to M4. Next: M2 (window UI). Known gaps: on `show` the window doesn't activate itself
+(macOS); native `<select>` popups aren't drawn (keyboard selection works); the Linux window has no icon (`app_id`).
 
 ## Working with developers
 

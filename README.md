@@ -13,10 +13,11 @@ It doesn't remote-control an installed Chrome. It's its own application, written
 what the agent is doing, you open a pane and watch live: which pages it opens, where it clicks, what it types and why.
 You can take over at any moment and hand control back.
 
-> **Status: early spike.** A minimal prototype for macOS and Linux loads pages off-screen (on Linux also without a
-> display server), clicks and types through host events, captures JSON responses and HTML documents, and opens or
-> closes its window without restarting. Everything else in this README describes
-> what ghostpane is meant to become (see [Roadmap](#roadmap)).
+> **Status: M1 done, early.** On macOS and Linux (also without a display server) ghostpane runs as an MCP server for
+> agents: off-screen tabs in persistent profiles, page snapshots with references, trusted human-like input, the
+> page's own JSON responses, isolated-world scripts, and a live window that opens and closes without restarting. The
+> window UI (overlay, timeline, takeover), the remote viewer and release builds are next (see [Roadmap](#roadmap)).
+> See [examples/sofascore](examples/sofascore/) for an agent run end to end.
 
 ## Why
 
@@ -136,28 +137,30 @@ comes in two variants:
 `extract`, `network_list`, `network_get`, `page_fetch`, `screenshot`, `eval`, `tabs`, `show`, `hide`, `handoff`,
 `close`. Every action takes an optional `reason`, shown in the live view's timeline.
 
-## Usage (planned)
+## Usage
+
+Build from source (see [Building](#building)), then register the MCP server with your agent, e.g. Claude Code:
 
 ```sh
-# Open a page and watch it
-ghostpane open https://example.com --show
-
-# Attach a window to a running headless session
-ghostpane show <session>
-
-# One-shot fetch with extraction
-ghostpane fetch https://example.com --extract "h1"
-
-# Run as an MCP server over stdio
-ghostpane mcp
+claude mcp add --scope local ghostpane -- \
+  "$PWD/target/bundle/ghostpane.app/Contents/MacOS/ghostpane" mcp --profiles "$PWD/profiles"
 ```
+
+`ghostpane mcp [--show] [--profile NAME] [--profiles DIR]` serves the tools over stdio: `open`, `goto`, `snapshot`,
+`click`, `type`, `press`, `scroll`, `wait_for`, `network_list`, `network_get`, `page_fetch`, `eval`, `screenshot`,
+`tabs`, `close`, `show`, `hide`. Profiles (cookies, storage) persist in the profiles directory; one ghostpane process
+per directory.
+
+Without `mcp`, ghostpane reads line commands from stdin, for development and scripts (`ghostpane --help`).
+
+Planned: attaching a window to a session from the command line, a one-shot `fetch` with extraction, MCP over HTTP.
 
 ## Roadmap
 
 | Milestone | Scope |
 |---|---|
 | **M0** Spike and benchmark | Minimal Rust and CEF app on macOS: load a page, show it in a window, click and type, capture a JSON response. Benchmark against JavaScript-heavy and bot-protected sites (the six above, sofascore, Cloudflare and DataDome pages), hidden and shown, compared with stock Chrome; fingerprint checks; Linux (headless and with a window). Decides whether a custom CEF build is needed. |
-| **M1** Core and MCP (stdio) | Sessions, tabs, profiles, input, network store, snapshots with references, action results, in-page fetch. End-to-end example: sofascore player statistics as JSON. |
+| **M1** Core and MCP (stdio) ✅ | Sessions, tabs, profiles, input, network store, snapshots with references, action results, in-page fetch. End-to-end example: sofascore player statistics as JSON. |
 | **M2** Window UI | Show and hide on running sessions, overlay, action timeline, takeover and hand-back. |
 | **M3** Remote viewer and MCP over HTTP | Live view for headless servers, recording and replay, handoff notifications. |
 | **M4** Packaging and CI | Builds for all three platforms (Windows first tested here), signed macOS bundle, Linux server variant (rpath, `.desktop` file and icon), CEF update workflow, release binaries of the standard variant, tested instructions and patches for the codecs build. |
