@@ -1,4 +1,4 @@
-//! MCP server over stdio: ghostpane's browser tools for agents (Claude Code and similar).
+//! MCP server over stdio or HTTP: ghostpane's browser tools for agents (Claude Code and similar).
 //!
 //! The server runs on its own thread with a tokio runtime; the browser stays on the main thread.
 //! Wire them up with [`bridge::channel`]: the server sends [`bridge::Request`]s, the main loop passes
@@ -6,9 +6,11 @@
 
 pub mod bridge;
 mod host;
+mod http;
 mod server;
 
 pub use host::{Handled, Host};
+pub use http::{HttpOptions, spawn_http_server};
 
 use bridge::{Bridge, Request};
 use rmcp::ServiceExt;

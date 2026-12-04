@@ -8,7 +8,7 @@ x86_64 (also without a display): sessions per profile, tabs, snapshots with refe
 network store, isolated-world eval; end-to-end run in `examples/sofascore/`. M0 benchmark and fingerprint results are
 in `bench/`; Windows is moved to M4. M2 (window UI): native `<select>` popups, an overlay with the agent's pointer,
 clicks and target, a tab strip, the agent's timeline (MCP tools take an optional `reason`), takeover and hand-back,
-and the `handoff` tool. Next: M3 (remote viewer, MCP over HTTP).
+and the `handoff` tool. M3 in progress: MCP over HTTP (`ghostpane serve`); next the remote viewer.
 
 ## Working with developers
 
@@ -153,7 +153,10 @@ target/bundle/ghostpane.app/Contents/MacOS/ghostpane [--show] URL < commands.txt
 `ghostpane mcp [--profiles DIR]` serves the browser tools over MCP on stdin/stdout (`crates/mcp`; stdout belongs to
 the protocol, so nothing else may print there). Register it in Claude Code with an absolute profiles directory, e.g.
 `claude mcp add ghostpane -- $PWD/target/bundle/ghostpane.app/Contents/MacOS/ghostpane mcp --profiles $PWD/profiles`.
-Without arguments, ghostpane reads development commands from stdin instead.
+`ghostpane serve [--listen ADDR] [--token-file PATH]` serves the same tools over streamable HTTP
+(`crates/mcp/src/http.rs`, axum + rmcp); a token is required off loopback, and on loopback rmcp's `Host` check stays
+on (DNS rebinding). `bench/local/mcp_smoke.py --http` tests it. Without arguments, ghostpane reads development
+commands from stdin instead.
 
 The binary only runs from the bundle (it loads the framework relative to itself). Commands come one per line on stdin
 (`ghostpane --help`) and act on the active tab (`tab-new`, `tab ID`, `tabs`, `tab-close`; `snapshot [PATH]`,
@@ -166,7 +169,7 @@ that window (`screencapture -l <window id>`), never the whole screen (the develo
 ## Testing
 
 * `bench/local/` is a local smoke test (no network beyond 127.0.0.1); run it after engine changes, and
-  `bench/local/mcp_smoke.py` after changes to the MCP tools (it calls every tool over stdio).
+  `bench/local/mcp_smoke.py` (and `--http`) after changes to the MCP tools (it calls every tool over stdio or HTTP).
 * `bench/fingerprint/` compares ghostpane's fingerprint with installed Chrome (local only); run it after changes
   that touch what the page can observe.
 * Hit real sites sparingly (a handful of requests, no loops), especially protected ones: getting rate limited or

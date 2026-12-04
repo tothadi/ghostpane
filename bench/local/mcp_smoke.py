@@ -1,70 +1,150 @@
 #!/usr/bin/env python3
-"""MCP smoke test: starts `ghostpane mcp`, calls its tools over stdio against the local test page.
+"""MCP smoke test: starts ghostpane, calls its tools against the local test page.
 
 Usage (from the repo root, with the local server of bench/local running on 127.0.0.1:8765):
-    python3 bench/local/mcp_smoke.py [path/to/ghostpane]
+    python3 bench/local/mcp_smoke.py [--http] [path/to/ghostpane]
+
+Default: `ghostpane mcp` over stdio. With --http: `ghostpane serve` on a free port with a token, over streamable
+HTTP (and a request without the token must be refused).
 """
 
 import base64
 import json
+import secrets
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import urllib.error
+import urllib.request
 
-BINARY = sys.argv[1] if len(sys.argv) > 1 else "target/bundle/ghostpane.app/Contents/MacOS/ghostpane"
+args = [a for a in sys.argv[1:] if a != "--http"]
+HTTP = "--http" in sys.argv
+BINARY = args[0] if args else "target/bundle/ghostpane.app/Contents/MacOS/ghostpane"
 PAGE = "http://127.0.0.1:8765/"
 
 # Its own profiles root: one ghostpane process per root, and an MCP server of an agent session may
 # be running on the repo's profiles/.
 PROFILES = tempfile.mkdtemp(prefix="ghostpane-mcp-smoke-")
-proc = subprocess.Popen(
-    [BINARY, "mcp", "--profile", "mcp-smoke", "--profiles", PROFILES],
-    stdin=subprocess.PIPE,
-    stdout=subprocess.PIPE,
-    stderr=subprocess.DEVNULL,
-    text=True,
-)
+
+
+class Stdio:
+    def __init__(self):
+        self.proc = subprocess.Popen(
+            [BINARY, "mcp", "--profile", "mcp-smoke", "--profiles", PROFILES],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+        )
+
+    def send(self, message):
+        self.proc.stdin.write(json.dumps(message) + "\n")
+        self.proc.stdin.flush()
+
+    def exchange(self, messages):
+        """Sends requests together (like an agent's parallel tool use); returns their responses by id."""
+        for m in messages:
+            self.send(m)
+        wanted = {m["id"] for m in messages}
+        results = {}
+        while wanted - results.keys():
+            line = self.proc.stdout.readline()
+            if not line:
+                raise SystemExit("ghostpane closed stdout")
+            message = json.loads(line)
+            if message.get("id") in wanted:
+                results[message["id"]] = message
+        return results
+
+    def close(self):
+        self.proc.stdin.close()
+        self.proc.wait(timeout=15)
+        return self.proc.returncode
+
+
+class Http:
+    def __init__(self):
+        self.token = secrets.token_hex(16)
+        env = {"GHOSTPANE_TOKEN": self.token, **{k: v for k, v in __import__("os").environ.items()}}
+        self.proc = subprocess.Popen(
+            [BINARY, "serve", "--listen", "127.0.0.1:0", "--profile", "mcp-smoke", "--profiles", PROFILES],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, env=env,
+        )
+        for line in self.proc.stderr:
+            if "MCP server at " in line:
+                self.url = line.split("MCP server at ")[1].split()[0]
+                break
+        else:
+            raise SystemExit("ghostpane serve didn't start")
+        threading.Thread(target=lambda: [None for _ in self.proc.stderr], daemon=True).start()
+        self.session = None
+
+    def post(self, message, token=True):
+        headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
+        if token:
+            headers["Authorization"] = f"Bearer {self.token}"
+        if self.session:
+            headers["Mcp-Session-Id"] = self.session
+            headers["MCP-Protocol-Version"] = "2025-06-18"
+        request = urllib.request.Request(self.url, json.dumps(message).encode(), headers)
+        with urllib.request.urlopen(request, timeout=120) as response:
+            self.session = self.session or response.headers.get("Mcp-Session-Id")
+            body = response.read().decode()
+        if "id" not in message:
+            return None
+        # A JSON body, or server-sent events whose data lines carry the response.
+        for chunk in [body] + [line[5:].strip() for line in body.splitlines() if line.startswith("data:")]:
+            try:
+                parsed = json.loads(chunk)
+            except ValueError:
+                continue
+            if isinstance(parsed, dict) and parsed.get("id") == message["id"]:
+                return parsed
+        raise SystemExit(f"no response to {message['method']}: {body[:300]}")
+
+    def send(self, message):
+        self.post(message)
+
+    def exchange(self, messages):
+        results = {}
+        threads = [threading.Thread(target=lambda m=m: results.__setitem__(m["id"], self.post(m))) for m in messages]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        return results
+
+    def close(self):
+        self.proc.terminate()
+        self.proc.wait(timeout=15)
+        return self.proc.returncode
+
+
+transport = Http() if HTTP else Stdio()
 next_id = 0
-
-
-def send(message):
-    proc.stdin.write(json.dumps(message) + "\n")
-    proc.stdin.flush()
 
 
 def request(method, params=None):
     global next_id
     next_id += 1
-    send({"jsonrpc": "2.0", "id": next_id, "method": method, "params": params or {}})
-    while True:
-        line = proc.stdout.readline()
-        if not line:
-            raise SystemExit("ghostpane closed stdout")
-        message = json.loads(line)
-        if message.get("id") == next_id:
-            if "error" in message:
-                raise SystemExit(f"{method}: {message['error']}")
-            return message["result"]
+    message = transport.exchange([{"jsonrpc": "2.0", "id": next_id, "method": method, "params": params or {}}])[next_id]
+    if "error" in message:
+        raise SystemExit(f"{method}: {message['error']}")
+    return message["result"]
 
 
 def tools_in_parallel(*calls):
     """Sends several tool calls without waiting, like an agent's parallel tool use; returns their texts."""
     global next_id
-    ids = []
+    messages = []
     for name, arguments in calls:
         next_id += 1
-        ids.append(next_id)
-        send({"jsonrpc": "2.0", "id": next_id, "method": "tools/call", "params": {"name": name, "arguments": arguments}})
-    results = {}
-    while len(results) < len(ids):
-        message = json.loads(proc.stdout.readline())
-        if message.get("id") in ids:
-            results[message["id"]] = message["result"]
+        messages.append({"jsonrpc": "2.0", "id": next_id, "method": "tools/call", "params": {"name": name, "arguments": arguments}})
+    results = transport.exchange(messages)
     texts = []
-    for i, (name, arguments) in zip(ids, calls):
-        text = "\n".join(c.get("text", "") for c in results[i]["content"])
-        print(f"--- {name} {arguments} (parallel) -> {'ERROR' if results[i].get('isError') else 'ok'}\n{text[:600]}")
+    for m, (name, arguments) in zip(messages, calls):
+        result = results[m["id"]]["result"]
+        text = "\n".join(c.get("text", "") for c in result["content"])
+        print(f"--- {name} {arguments} (parallel) -> {'ERROR' if result.get('isError') else 'ok'}\n{text[:600]}")
         texts.append(text)
     return texts
 
@@ -77,12 +157,20 @@ def tool(name, **arguments):
     return result, text
 
 
+if HTTP:
+    try:
+        transport.post({"jsonrpc": "2.0", "id": 0, "method": "ping"}, token=False)
+        raise SystemExit("a request without the token was accepted")
+    except urllib.error.HTTPError as e:
+        assert e.code == 401, e.code
+        print("without the token: 401")
+
 init = request(
     "initialize",
     {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "mcp-smoke", "version": "0"}},
 )
 print("server:", init["serverInfo"], "protocol:", init["protocolVersion"])
-send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+transport.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
 tools = request("tools/list")["tools"]
 print("tools:", ", ".join(t["name"] for t in tools))
 
@@ -114,7 +202,6 @@ assert found == "found"
 tool("tabs")
 tool("close", tab=tab)
 
-proc.stdin.close()
-proc.wait(timeout=15)
+code = transport.close()
 shutil.rmtree(PROFILES, ignore_errors=True)
-print("MCP smoke test passed, exit code", proc.returncode)
+print("MCP smoke test passed, exit code", code)
