@@ -15,3 +15,4 @@ target/
 /vendor/
 # project-local build tools (cmake, ninja)
 .tools/
+/data/

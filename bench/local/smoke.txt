@@ -15,5 +15,5 @@ type -x
 wait-input
 shot target/smoke.png
 net
-net-get 0
+net-get 1
 quit
