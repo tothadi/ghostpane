@@ -25,6 +25,9 @@ pub enum EngineEvent {
     /// A response was stored in the network store under `id`.
     Captured { tab: BrowserKey, id: usize, kind: CaptureKind, status: i32, bytes: usize, url: String },
     CaptureFailed { tab: BrowserKey, url: String },
+    /// Result of an in-process DevTools call (see [`crate::devtools`]): `json` is the result object,
+    /// or the error object when `ok` is false.
+    DevToolsResult { tab: BrowserKey, id: i32, ok: bool, json: Vec<u8> },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
