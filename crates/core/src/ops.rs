@@ -58,7 +58,10 @@ impl Runtime {
                     let snap = snapshot::format(&tree);
                     let refs = snap.refs.len();
                     match rt.tabs.get_mut(&tab) {
-                        Some(t) => t.refs = snap.refs,
+                        Some(t) => {
+                            t.refs = snap.refs;
+                            t.ref_labels = snap.labels;
+                        }
                         None => return Next::Done(Err(format!("no tab {tab}"))),
                     }
                     Next::Done(Ok(OpOutput::Snapshot { text: snap.text, refs, truncated: snap.truncated }))

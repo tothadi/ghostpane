@@ -57,6 +57,8 @@ pub struct Snapshot {
     pub text: String,
     /// `refs[n - 1]` is the backend DOM node id of reference `e{n}`.
     pub refs: Vec<i64>,
+    /// `labels[n - 1]` names reference `e{n}` for people, e.g. `button "Load data"`.
+    pub labels: Vec<String>,
     /// True when the outline was cut at [`MAX_LINES`].
     pub truncated: bool,
 }
@@ -77,7 +79,7 @@ pub fn format(tree: &Value) -> Snapshot {
             .unwrap_or_default();
         by_id.insert(id, Node { raw: n, children });
     }
-    let mut out = Snapshot { text: String::new(), refs: Vec::new(), truncated: false };
+    let mut out = Snapshot { text: String::new(), refs: Vec::new(), labels: Vec::new(), truncated: false };
     let mut lines = 0;
     // The root is the node without a parent (the first one in Chrome's output).
     if let Some(root) = nodes.iter().find(|n| n.get("parentId").is_none()).and_then(|n| n["nodeId"].as_str()) {
@@ -144,6 +146,7 @@ fn walk(
             let mut line = format!("{indent}- text: {name}");
             if let Some(backend) = raw["backendDOMNodeId"].as_i64() {
                 out.refs.push(backend);
+                out.labels.push(format!("\"{name}\""));
                 line.push_str(&format!(" [ref=e{}]", out.refs.len()));
             }
             out.text.push_str(&line);
@@ -175,6 +178,7 @@ fn walk(
                 && let Some(backend) = raw["backendDOMNodeId"].as_i64()
             {
                 out.refs.push(backend);
+                out.labels.push(if name.is_empty() { role.clone() } else { format!("{role} \"{name}\"") });
                 line.push_str(&format!(" [ref=e{}]", out.refs.len()));
             }
             out.text.push_str(&line);
@@ -232,6 +236,7 @@ mod tests {
             "- heading \"Liverpool 2-1 Sunderland\" [level=1]\n- link \"Lineups\" [ref=e1]\n- textbox \"Search\" [ref=e2]\n- text: D. Szoboszlai [ref=e3]\n"
         );
         assert_eq!(snap.refs, vec![50, 70, 80]);
+        assert_eq!(snap.labels, vec!["link \"Lineups\"", "textbox \"Search\"", "\"D. Szoboszlai\""]);
         assert!(!snap.truncated);
     }
 }

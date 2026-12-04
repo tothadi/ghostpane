@@ -316,7 +316,7 @@ impl ApplicationHandler for McpApp {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         self.tick(Some(event_loop));
-        self.window.update(&self.host.runtime, self.shown_tab);
+        self.window.update(&mut self.host.runtime, &mut self.shown_tab);
     }
 
     fn window_event(&mut self, _event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
@@ -750,7 +750,7 @@ impl ApplicationHandler for Controller {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         self.tick(Some(event_loop));
-        self.window.update(&self.runtime, self.active);
+        self.window.update(&mut self.runtime, &mut self.active);
     }
 
     fn window_event(&mut self, _event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {

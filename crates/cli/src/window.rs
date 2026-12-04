@@ -5,7 +5,7 @@ use ghostpane_core::{Runtime, TabId};
 use ghostpane_engine::browser::Viewport;
 use ghostpane_engine::cef::{ImplBrowserHost, PaintElementType};
 use ghostpane_engine::input;
-use ghostpane_ui::{Gpu, View};
+use ghostpane_ui::{Chrome, Gpu, Model, UiAction, View};
 use std::sync::Arc;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
@@ -16,17 +16,23 @@ use winit::window::Window;
 pub struct WindowHost {
     gpu: Option<Gpu>,
     view: Option<View>,
-    /// Last cursor position of the user's own mouse in the window (CSS pixels).
-    user_cursor: (i32, i32),
+    /// Last position of the user's own mouse over the page (CSS pixels), `None` outside it.
+    user_cursor: Option<(i32, i32)>,
     /// The title the window shows (the page's title).
     title: String,
-    /// The agent marks last drawn, and whether they were still animating.
+    /// What was last drawn, to tell when to redraw.
     marks_seq: u64,
+    timeline_seq: u64,
+    tab_count: usize,
     animating: bool,
+    /// The page size the tab was last fitted to (CSS pixels).
+    fitted: Option<(u32, u32)>,
+    /// What the user asked for in the chrome, applied in [`WindowHost::update`].
+    actions: Vec<UiAction>,
 }
 
 impl WindowHost {
-    /// Opens the window on `tab`, sized like the tab's viewport (or `default_size`).
+    /// Opens the window on `tab`: its viewport (or `default_size`) plus the chrome around it.
     pub fn show(
         &mut self,
         event_loop: &ActiveEventLoop,
@@ -38,10 +44,11 @@ impl WindowHost {
             self.follow(runtime, tab);
             return Ok(());
         }
-        let (width, height) = tab
+        let page = tab
             .and_then(|t| runtime.tab(t).ok())
             .and_then(|t| t.page().viewport.get())
             .map_or(default_size, |vp| (vp.width, vp.height));
+        let (width, height) = View::window_size_for(page, true);
         self.title = window_title(runtime, tab);
         let attrs = platform::attributes(Window::default_attributes())
             .with_title(&self.title)
@@ -49,9 +56,8 @@ impl WindowHost {
         let window = Arc::new(event_loop.create_window(attrs).map_err(|e| format!("show: {e}"))?);
         let gpu = self.gpu.get_or_insert_with(Gpu::new);
         self.view = Some(View::new(gpu, window.clone()));
-        if let Some(tab) = tab {
-            self.fit(runtime, tab, window.scale_factor() as f32);
-        }
+        self.fitted = None;
+        self.fit(runtime, tab);
         platform::bring_to_front(&window);
         window.request_redraw();
         Ok(())
@@ -66,20 +72,22 @@ impl WindowHost {
     pub fn follow(&mut self, runtime: &mut Runtime, tab: Option<TabId>) {
         let Some(view) = self.view.as_mut() else { return };
         view.invalidate();
-        let scale = view.window.scale_factor() as f32;
-        if let Some(tab) = tab {
-            self.fit(runtime, tab, scale);
-        }
+        self.fitted = None;
+        self.fit(runtime, tab);
     }
 
-    /// Gives the tab the window's size and scale, so its frames map 1:1 onto the window's pixels.
-    fn fit(&mut self, runtime: &mut Runtime, tab: TabId, scale: f32) {
-        let Some(view) = self.view.as_ref() else { return };
-        let logical = view.window.inner_size().to_logical::<f64>(scale as f64);
-        if logical.width >= 1.0 && logical.height >= 1.0 {
-            let vp = Viewport { width: logical.width as u32, height: logical.height as u32, scale };
-            let _ = runtime.set_viewport(tab, vp);
+    /// Gives the tab the page area's size and the window's scale, so its frames map 1:1 onto the
+    /// window's pixels.
+    fn fit(&mut self, runtime: &mut Runtime, tab: Option<TabId>) {
+        let (Some(view), Some(tab)) = (self.view.as_ref(), tab) else { return };
+        let rect = view.page_rect();
+        let size = (rect.width().round() as u32, rect.height().round() as u32);
+        if size.0 < 1 || size.1 < 1 || self.fitted == Some(size) {
+            return;
         }
+        let scale = view.window.scale_factor() as f32;
+        let _ = runtime.set_viewport(tab, Viewport { width: size.0, height: size.1, scale });
+        self.fitted = Some(size);
         if let Ok(t) = runtime.tab(tab)
             && let Some(host) = t.host()
         {
@@ -87,64 +95,102 @@ impl WindowHost {
         }
     }
 
-    /// Keeps the window up to date with the tab: title, and a redraw when it painted a new frame.
-    pub fn update(&mut self, runtime: &Runtime, tab: Option<TabId>) {
+    /// Keeps the window up to date: applies what the user chose in the chrome, follows the page
+    /// area's size, sets the title, and redraws when something changed.
+    pub fn update(&mut self, runtime: &mut Runtime, tab: &mut Option<TabId>) {
+        if self.view.is_none() {
+            return;
+        }
+        for action in std::mem::take(&mut self.actions) {
+            match action {
+                UiAction::ShowTab(id) if runtime.tab(id).is_ok() => {
+                    *tab = Some(id);
+                    self.follow(runtime, *tab);
+                }
+                UiAction::ShowTab(_) => {}
+            }
+        }
+        // The timeline was opened or closed: the page area changed.
+        self.fit(runtime, *tab);
         let Some(view) = &self.view else { return };
-        let title = window_title(runtime, tab);
+        let title = window_title(runtime, *tab);
         if title != self.title {
             view.window.set_title(&title);
             self.title = title;
         }
-        let Some(t) = tab.and_then(|t| runtime.tab(t).ok()) else { return };
-        if self.animating || t.marks().seq != self.marks_seq || view.needs_upload(&t.page().frame.borrow()) {
+        let tab_count = runtime.tabs().count();
+        let mut redraw = self.animating || runtime.timeline_seq() != self.timeline_seq || tab_count != self.tab_count;
+        if let Some(t) = tab.and_then(|t| runtime.tab(t).ok()) {
+            redraw |= t.marks().seq != self.marks_seq || view.needs_upload(&t.page().frame.borrow());
+        }
+        if redraw {
             view.window.request_redraw();
         }
     }
 
+    fn redraw(&mut self, runtime: &Runtime, tab: Option<TabId>) {
+        let (Some(view), Some(gpu)) = (self.view.as_mut(), self.gpu.as_mut()) else { return };
+        let shown = tab.and_then(|t| runtime.tab(t).ok());
+        let tabs: Vec<(TabId, String)> = runtime
+            .tabs()
+            .map(|t| {
+                let title = t.title();
+                (t.id, if title.is_empty() { t.url() } else { title })
+            })
+            .collect();
+        let frame = shown.map(|t| t.page().frame.borrow());
+        let model = Model {
+            frame: frame.as_deref(),
+            marks: shown.map(|t| t.marks()),
+            chrome: Chrome { tabs: &tabs, shown: tab, timeline: runtime.timeline() },
+        };
+        let rendered = view.render(gpu, &model);
+        self.animating = rendered.animating;
+        self.actions.extend(rendered.actions);
+        self.marks_seq = shown.map_or(0, |t| t.marks().seq);
+        self.timeline_seq = runtime.timeline_seq();
+        self.tab_count = tabs.len();
+    }
+
     /// Handles a window event for `tab`. Returns true when the user closed the window.
     pub fn handle_event(&mut self, runtime: &mut Runtime, tab: Option<TabId>, event: WindowEvent) -> bool {
+        // The chrome sees every event first; input over it doesn't reach the page.
+        let for_chrome = self.view.as_mut().is_some_and(|v| v.on_event(&event));
         match event {
             WindowEvent::CloseRequested => {
                 // Closing the window only hides the session.
                 self.view = None;
                 return true;
             }
-            WindowEvent::RedrawRequested => {
-                let Some(t) = tab.and_then(|t| runtime.tab(t).ok()) else { return false };
-                if let (Some(view), Some(gpu)) = (self.view.as_mut(), self.gpu.as_mut()) {
-                    self.animating = view.render(gpu, &t.page().frame.borrow(), Some(t.marks()));
-                    self.marks_seq = t.marks().seq;
-                }
-            }
+            WindowEvent::RedrawRequested => self.redraw(runtime, tab),
             WindowEvent::Resized(size) => {
                 let (Some(view), Some(gpu)) = (self.view.as_mut(), self.gpu.as_ref()) else { return false };
                 view.resize(gpu, size.width, size.height);
-                let scale = view.window.scale_factor() as f32;
-                if let Some(tab) = tab {
-                    self.fit(runtime, tab, scale);
-                }
+                self.fitted = None;
+                self.fit(runtime, tab);
             }
-            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
-                if let Some(tab) = tab {
-                    self.fit(runtime, tab, scale_factor as f32);
-                }
+            WindowEvent::ScaleFactorChanged { .. } => {
+                self.fitted = None;
+                self.fit(runtime, tab);
             }
             // User takeover: the user's own input travels the same host-event path.
             WindowEvent::CursorMoved { position, .. } => {
-                let scale = self.scale();
-                let (x, y) = ((position.x / scale) as i32, (position.y / scale) as i32);
-                self.user_cursor = (x, y);
-                Self::user_step(runtime, tab, input::Step::MouseMove { x, y, modifiers: 0 });
+                self.user_cursor = self.page_point(position.x, position.y);
+                if let Some((x, y)) = self.user_cursor {
+                    Self::user_step(runtime, tab, input::Step::MouseMove { x, y, modifiers: 0 });
+                }
             }
-            WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
-                let (x, y) = self.user_cursor;
+            WindowEvent::CursorLeft { .. } => self.user_cursor = None,
+            WindowEvent::MouseInput { state, button: MouseButton::Left, .. } if !for_chrome => {
+                let Some((x, y)) = self.user_cursor else { return false };
                 let step = match state {
                     ElementState::Pressed => input::Step::MouseDown { x, y },
                     ElementState::Released => input::Step::MouseUp { x, y },
                 };
                 Self::user_step(runtime, tab, step);
             }
-            WindowEvent::MouseWheel { delta, .. } => {
+            WindowEvent::MouseWheel { delta, .. } if !for_chrome => {
+                let Some((x, y)) = self.user_cursor else { return false };
                 let (dx, dy) = match delta {
                     MouseScrollDelta::LineDelta(x, y) => ((x * 40.0) as i32, (y * 40.0) as i32),
                     MouseScrollDelta::PixelDelta(p) => {
@@ -152,10 +198,9 @@ impl WindowHost {
                         ((p.x / scale) as i32, (p.y / scale) as i32)
                     }
                 };
-                let (x, y) = self.user_cursor;
                 Self::user_step(runtime, tab, input::Step::Wheel { x, y, dx, dy });
             }
-            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed && !for_chrome => {
                 use winit::keyboard::{Key, NamedKey};
                 let events = match &event.logical_key {
                     Key::Named(NamedKey::Enter) => input::named_key_events("enter"),
@@ -177,6 +222,15 @@ impl WindowHost {
         false
     }
 
+    /// A window position (physical pixels) as a point on the page (CSS pixels), if it is over the page.
+    fn page_point(&self, x: f64, y: f64) -> Option<(i32, i32)> {
+        let view = self.view.as_ref()?;
+        let scale = view.window.scale_factor();
+        let p = egui_pos(x / scale, y / scale);
+        let rect = view.page_rect();
+        rect.contains(p).then_some(((p.x - rect.min.x) as i32, (p.y - rect.min.y) as i32))
+    }
+
     fn scale(&self) -> f64 {
         self.view.as_ref().map_or(1.0, |v| v.window.scale_factor())
     }
@@ -186,6 +240,10 @@ impl WindowHost {
             let _ = runtime.send_user_step(tab, step);
         }
     }
+}
+
+fn egui_pos(x: f64, y: f64) -> ghostpane_ui::Pos2 {
+    ghostpane_ui::Pos2::new(x as f32, y as f32)
 }
 
 /// "Page title – ghostpane", like Chrome's "Page title - Google Chrome"; the URL until the page has
