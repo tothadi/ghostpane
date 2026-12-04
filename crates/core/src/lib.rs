@@ -5,15 +5,22 @@
 //! input scheduler. Everything here runs on the CEF UI thread (the main thread): callers drive the
 //! runtime with [`Runtime::tick`] after every round of the engine's message loop.
 
+mod ops;
+mod snapshot;
+
+pub use ops::{OpId, OpOutput};
+
 use ghostpane_engine::browser::{
     self, BrowserKey, BrowserSinks, Captured, EngineEvent, EventSender, NetStore, PageState, Viewport,
 };
 use ghostpane_engine::cef::{
-    Browser, BrowserHost, CefString, ImplBrowser, ImplBrowserHost, ImplFrame, KeyEvent, RequestContext,
+    Browser, BrowserHost, CefString, ImplBrowser, ImplBrowserHost, ImplFrame, KeyEvent, Registration,
+    RequestContext,
 };
+use ghostpane_engine::devtools;
 use ghostpane_engine::display::Display;
 use ghostpane_engine::input::{Scheduler, Step};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, channel};
@@ -22,6 +29,14 @@ use std::time::{Duration, Instant};
 
 pub type SessionId = u32;
 pub type TabId = BrowserKey;
+
+/// What the runtime reports after each tick.
+#[derive(Debug)]
+pub enum Event {
+    Engine(EngineEvent),
+    /// An operation (snapshot, reference action, evaluation) finished.
+    OpDone { op: OpId, tab: TabId, result: Result<OpOutput, String> },
+}
 
 /// A navigation counts as settled once loading stopped for this long.
 const LOAD_SETTLE: Duration = Duration::from_millis(300);
@@ -43,6 +58,10 @@ pub struct Tab {
     page: Rc<PageState>,
     sched: Scheduler,
     closing: bool,
+    /// Keeps DevTools results flowing to the runtime.
+    _devtools: Option<Registration>,
+    /// Backend DOM node ids of the last snapshot's references.
+    refs: Vec<i64>,
 }
 
 impl Tab {
@@ -71,6 +90,11 @@ pub struct Runtime {
     next_tab: TabId,
     events_tx: EventSender,
     events_rx: Receiver<EngineEvent>,
+    next_op: OpId,
+    next_call: i32,
+    calls: HashMap<i32, ops::PendingCall>,
+    /// Operation results not yet handed out by `drain_events`.
+    done: Vec<Event>,
 }
 
 impl Runtime {
@@ -86,6 +110,10 @@ impl Runtime {
             next_tab: 1,
             events_tx,
             events_rx,
+            next_op: 1,
+            next_call: 1,
+            calls: HashMap::new(),
+            done: Vec::new(),
         }
     }
 
@@ -178,7 +206,24 @@ impl Runtime {
         let browser = browser::create_browser(url, self.display, sinks, Some(&mut s.context))
             .ok_or("cannot create browser")?;
         self.next_tab += 1;
-        self.tabs.insert(id, Tab { id, session, browser, page, sched: Scheduler::new(), closing: false });
+        let devtools = browser.host().and_then(|h| devtools::attach(&h, id, self.events_tx.clone()));
+        // A person's pointer rests somewhere on the page, not in the corner: paths from (0, 0) cross
+        // the site's navigation and open its hover menus on the way.
+        let mut sched = Scheduler::new();
+        sched.set_mouse(size.0 as i32 / 2, size.1 as i32 / 2);
+        self.tabs.insert(
+            id,
+            Tab {
+                id,
+                session,
+                browser,
+                page,
+                sched,
+                closing: false,
+                _devtools: devtools,
+                refs: Vec::new(),
+            },
+        );
         Ok(id)
     }
 
@@ -345,10 +390,21 @@ impl Runtime {
         self.tabs.retain(|_, t| !t.page.closed.get());
         let tabs = &self.tabs;
         self.sessions.retain(|id, s| !s.closing || tabs.values().any(|t| t.session == *id));
+        self.expire_calls();
     }
 
-    /// Events reported by the tabs since the last call.
-    pub fn drain_events(&mut self) -> Vec<EngineEvent> {
-        self.events_rx.try_iter().collect()
+    /// Events since the last call: the tabs' engine events and finished operations. DevTools results
+    /// are consumed here, advancing the operations waiting for them.
+    pub fn drain_events(&mut self) -> Vec<Event> {
+        let mut events = Vec::new();
+        let engine: Vec<EngineEvent> = self.events_rx.try_iter().collect();
+        for event in engine {
+            match event {
+                EngineEvent::DevToolsResult { id, ok, json, .. } => self.on_devtools_result(id, ok, &json),
+                other => events.push(Event::Engine(other)),
+            }
+        }
+        events.append(&mut self.done);
+        events
     }
 }

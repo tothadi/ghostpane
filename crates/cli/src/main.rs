@@ -4,7 +4,7 @@
 //! One session (profile) per process here; tabs can be opened, switched and closed. The window shows
 //! the active tab. The same binary is the CEF subprocess entry point (renderer, GPU, utility helpers).
 
-use ghostpane_core::{Runtime, SessionId, TabId};
+use ghostpane_core::{Event, OpId, OpOutput, Runtime, SessionId, TabId};
 use ghostpane_engine::Engine;
 use ghostpane_engine::browser::{EngineEvent, Viewport};
 use ghostpane_engine::cef::{ImplBrowserHost, PaintElementType};
@@ -28,6 +28,7 @@ const USAGE: &str = "usage: ghostpane [--show] [--profile NAME] [--size WxH] [UR
 Commands on stdin, one per line (coordinates in CSS pixels, for the active tab):
   goto URL | show | hide | click X Y | move X Y | type TEXT | press KEY | scroll DY [DX]
   wait MS | wait-load | wait-input | shot PATH | net | net-get ID [PATH]
+  snapshot [PATH] | click-ref REF | type-ref REF TEXT | eval EXPRESSION
   tab-new [URL] | tab ID | tabs | tab-close [ID] | quit";
 
 fn main() -> ExitCode {
@@ -161,6 +162,10 @@ enum Command {
     Shot(PathBuf),
     Net,
     NetGet(usize, Option<PathBuf>),
+    Snapshot(Option<PathBuf>),
+    ClickRef(String),
+    TypeRef(String, String),
+    Eval(String),
     TabNew(String),
     Tab(TabId),
     Tabs,
@@ -219,6 +224,13 @@ fn parse_command(line: &str) -> Result<Option<Command>, String> {
                 .ok_or("net-get: expected an id")?;
             Command::NetGet(id, parts.next().map(PathBuf::from))
         }
+        "snapshot" => Command::Snapshot((!rest.is_empty()).then(|| PathBuf::from(rest))),
+        "click-ref" if !rest.is_empty() => Command::ClickRef(rest.into()),
+        "type-ref" => {
+            let (r, text) = rest.split_once(' ').ok_or("type-ref: expected REF TEXT")?;
+            Command::TypeRef(r.into(), text.into())
+        }
+        "eval" if !rest.is_empty() => Command::Eval(rest.into()),
         "tab-new" => Command::TabNew(if rest.is_empty() { "about:blank".into() } else { rest.into() }),
         "tab" => Command::Tab(id()?),
         "tabs" => Command::Tabs,
@@ -228,7 +240,7 @@ fn parse_command(line: &str) -> Result<Option<Command>, String> {
     }))
 }
 
-fn print_event(event: &EngineEvent) {
+fn print_engine_event(event: &EngineEvent) {
     match event {
         EngineEvent::Loading { tab, loading } => println!("event loading={loading} tab={tab}"),
         EngineEvent::LoadEnd { tab, status, url } => println!("event load-end tab={tab} status={status} url={url}"),
@@ -239,6 +251,34 @@ fn print_event(event: &EngineEvent) {
             println!("event {} id={id} status={status} bytes={bytes} url={url}", kind.as_str())
         }
         EngineEvent::CaptureFailed { tab, url } => println!("event capture-failed tab={tab} url={url}"),
+        EngineEvent::DevToolsResult { .. } => {}
+    }
+}
+
+/// Prints a finished operation. Page content is marked as page data, not instructions.
+fn print_op(result: &Result<OpOutput, String>, snapshot_path: Option<&PathBuf>) {
+    match result {
+        Err(e) => println!("err {e}"),
+        Ok(OpOutput::Snapshot { text, refs, truncated }) => {
+            let cut = if *truncated { " truncated" } else { "" };
+            match snapshot_path {
+                Some(path) => match std::fs::write(path, text) {
+                    Ok(()) => println!("ok snapshot refs={refs}{cut} -> {}", path.display()),
+                    Err(e) => println!("err snapshot: {e}"),
+                },
+                None => {
+                    for line in text.lines() {
+                        println!("page-data {line}");
+                    }
+                    println!("ok snapshot refs={refs}{cut}");
+                }
+            }
+        }
+        Ok(OpOutput::Clicked { x, y }) => println!("ok click {x} {y}"),
+        Ok(OpOutput::Value(v)) => {
+            println!("page-data {v}");
+            println!("ok eval");
+        }
     }
 }
 
@@ -249,6 +289,8 @@ enum Block {
     Until(Instant),
     Load { tab: TabId, since: Instant },
     Input(TabId),
+    /// Waiting for an operation; a snapshot goes to the file, if one was given.
+    Op(OpId, Option<PathBuf>),
 }
 
 struct Controller {
@@ -344,6 +386,8 @@ impl Controller {
             // A tab that went away no longer blocks.
             Some(Block::Load { tab, since }) => self.runtime.load_settled(*tab, *since).unwrap_or(true),
             Some(Block::Input(tab)) => self.runtime.input_idle(*tab).unwrap_or(true),
+            // Finished when its OpDone event arrives (see tick).
+            Some(Block::Op(..)) => return true,
         };
         if done {
             self.block = None;
@@ -446,6 +490,22 @@ impl Controller {
                     }
                 }
             }
+            Command::Snapshot(path) => {
+                let op = self.runtime.snapshot(self.active_tab()?)?;
+                self.block = Some(Block::Op(op, path));
+            }
+            Command::ClickRef(r) => {
+                let op = self.runtime.click_ref(self.active_tab()?, &r)?;
+                self.block = Some(Block::Op(op, None));
+            }
+            Command::TypeRef(r, text) => {
+                let op = self.runtime.type_ref(self.active_tab()?, &r, &text)?;
+                self.block = Some(Block::Op(op, None));
+            }
+            Command::Eval(expression) => {
+                let op = self.runtime.eval(self.active_tab()?, &expression)?;
+                self.block = Some(Block::Op(op, None));
+            }
             Command::TabNew(url) => {
                 let tab = self.open_tab(&url)?;
                 println!("ok tab-new {tab}");
@@ -526,7 +586,20 @@ impl Controller {
         }
         self.runtime.tick();
         for event in self.runtime.drain_events() {
-            print_event(&event);
+            match event {
+                Event::Engine(e) => print_engine_event(&e),
+                Event::OpDone { op, result, .. } => {
+                    let path = match &self.block {
+                        Some(Block::Op(waiting, path)) if *waiting == op => {
+                            let path = path.clone();
+                            self.block = None;
+                            path
+                        }
+                        _ => None,
+                    };
+                    print_op(&result, path.as_ref());
+                }
+            }
         }
     }
 

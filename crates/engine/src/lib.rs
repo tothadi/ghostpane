@@ -6,6 +6,7 @@
 //! call [`is_subprocess`] first and hand over to [`run_subprocess`] when it returns true.
 
 pub mod browser;
+pub mod devtools;
 pub mod display;
 pub mod input;
 

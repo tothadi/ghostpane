@@ -49,6 +49,15 @@ aren't drawn (keyboard selection works).
   value, which can differ from CEF's C++ default. Example: `on_before_resource_load` defaults to `RV_CANCEL`, so a
   `ResourceRequestHandler` without that override aborts every request (`ERR_ABORTED`). Check the zero default of each
   method on a handler you add.
+* Page access goes through in-process DevTools calls (`engine::devtools`, `SendDevToolsMessage`, results via a
+  message observer): snapshot from `Accessibility.getFullAXTree`, clicks on references via
+  `DOM.scrollIntoViewIfNeeded` + `DOM.getContentQuads` (works for text nodes too) and host mouse events, scripts via
+  `Page.createIsolatedWorld` + `Runtime.evaluate` with that context. Never call `Runtime.enable` (page-visible).
+* Snapshot references also cover visible text: sites make plain `div`s clickable, which the accessibility tree doesn't
+  mark. References are valid until the tab's next snapshot.
+* Mouse paths cross whatever lies between start and target and trigger hover menus on the way (sofascore's top nav
+  opened over the target and swallowed the click). New tabs start the pointer at the viewport centre; an occlusion
+  check before the click (`DOM.getNodeForLocation`) is a possible next step.
 * Network capture: CEF resource request handler + response filter, not the DevTools Network domain.
   `ResponseFilter::filter` returns `DONE` when no output is pending and `NEED_MORE_DATA` when it is; CEF also calls it
   with empty input between chunks, so an empty call does not mean end of body. Finalize a capture only in
@@ -99,7 +108,8 @@ target/bundle/ghostpane.app/Contents/MacOS/ghostpane [--show] URL < commands.txt
 ```
 
 The binary only runs from the bundle (it loads the framework relative to itself). Commands come one per line on stdin
-(`ghostpane --help`) and act on the active tab (`tab-new`, `tab ID`, `tabs`, `tab-close`); results and events go to
+(`ghostpane --help`) and act on the active tab (`tab-new`, `tab ID`, `tabs`, `tab-close`; `snapshot [PATH]`,
+`click-ref eN`, `type-ref eN TEXT`, `eval EXPR` in an isolated world); results and events go to
 stdout as `ok …`, `err …`, `event …` lines (load events carry `tab=N`, captures `id=N` in the session's store).
 `GHOSTPANE_CEF_LOG=1`
 enables Chromium logging to stderr. Verify page rendering with `shot PATH`; to check the window itself, capture only
