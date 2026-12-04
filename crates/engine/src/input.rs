@@ -2,6 +2,7 @@
 //!
 //! Everything goes through `CefBrowserHost::Send*Event`, so the page sees trusted events.
 
+use crate::browser::PageState;
 use cef::*;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -19,20 +20,25 @@ pub enum Step {
 }
 
 impl Step {
-    pub fn send(&self, host: &BrowserHost) {
+    /// Sends the step to the browser; mouse positions are view coordinates of what is drawn
+    /// (`page.frame`), mapped onto a moved popup widget where needed.
+    pub fn send(&self, host: &BrowserHost, page: &PageState) {
+        let at = |x: &i32, y: &i32, modifiers| {
+            let (x, y) = page.to_widget(*x, *y);
+            mouse(x, y, modifiers)
+        };
         match self {
             Step::MouseMove { x, y, modifiers } => {
-                host.send_mouse_move_event(Some(&mouse(*x, *y, *modifiers)), 0);
+                host.send_mouse_move_event(Some(&at(x, y, *modifiers)), 0);
             }
             Step::MouseDown { x, y } => {
-                let ev = mouse(*x, *y, LEFT_MOUSE_BUTTON);
-                host.send_mouse_click_event(Some(&ev), MouseButtonType::LEFT, 0, 1);
+                host.send_mouse_click_event(Some(&at(x, y, LEFT_MOUSE_BUTTON)), MouseButtonType::LEFT, 0, 1);
             }
             Step::MouseUp { x, y } => {
-                host.send_mouse_click_event(Some(&mouse(*x, *y, 0)), MouseButtonType::LEFT, 1, 1);
+                host.send_mouse_click_event(Some(&at(x, y, 0)), MouseButtonType::LEFT, 1, 1);
             }
             Step::Wheel { x, y, dx, dy } => {
-                host.send_mouse_wheel_event(Some(&mouse(*x, *y, 0)), *dx, *dy);
+                host.send_mouse_wheel_event(Some(&at(x, y, 0)), *dx, *dy);
             }
             Step::Key(ev) => host.send_key_event(Some(ev)),
         }

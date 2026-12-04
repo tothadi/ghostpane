@@ -12,6 +12,12 @@ target/bundle/ghostpane.app/Contents/MacOS/ghostpane http://127.0.0.1:8765/ < be
 Expected: `event html id=0` for the page, `event json id=1 ... url=http://127.0.0.1:8765/data.json?q=Messi%2010`, and `target/smoke.png` shows
 `Messi 10-x` in the input plus `enter trusted=true`, `click trusted=true` and `fetched 2 items`.
 
+Selects: `bench/local/select.txt` opens two native `<select>` dropdowns and picks an option in each with the mouse.
+Chromium paints them as popup widgets that ghostpane draws over the page; the second one sticks out past the right
+edge of the view and is moved inside it, so the click must be mapped back. Expected: `target/select-open.png` shows
+the open list under the first select, and the last line is
+`page-data "select s=Chelsea trusted=true | select v=A much longer option label trusted=true"`.
+
 MCP: with the same server running, `python3 bench/local/mcp_smoke.py` starts `ghostpane mcp` and calls every tool
 (open, snapshot, type, click, network list and get, eval, page fetch, screenshot, wait, tabs, close). It ends with
 `MCP smoke test passed`.
