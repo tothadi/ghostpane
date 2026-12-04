@@ -11,3 +11,7 @@ target/bundle/ghostpane.app/Contents/MacOS/ghostpane http://127.0.0.1:8765/ < be
 
 Expected: `event html id=0` for the page, `event json id=1 ... url=http://127.0.0.1:8765/data.json?q=Messi%2010`, and `target/smoke.png` shows
 `Messi 10-x` in the input plus `enter trusted=true`, `click trusted=true` and `fetched 2 items`.
+
+MCP: with the same server running, `python3 bench/local/mcp_smoke.py` starts `ghostpane mcp` and calls every tool
+(open, snapshot, type, click, network list and get, eval, page fetch, screenshot, wait, tabs, close). It ends with
+`MCP smoke test passed`.

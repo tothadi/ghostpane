@@ -10,6 +10,7 @@ use cef::*;
 use std::cell::{Cell, RefCell};
 use std::os::raw::c_int;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 
@@ -74,6 +75,8 @@ pub struct PageState {
     /// A navigation was requested but CEF has not reported loading yet.
     pub nav_pending: Cell<bool>,
     pub closed: Cell<bool>,
+    /// The page's title (`document.title`), as reported by CEF.
+    pub title: RefCell<String>,
 }
 
 /// A captured response: JSON from any request, or the page's own HTML document.
@@ -95,8 +98,9 @@ pub type NetStore = Arc<Mutex<Vec<Captured>>>;
 const MAX_BODY: usize = 16 * 1024 * 1024;
 
 /// A request context (cookies, cache, local storage) persisted in `cache_dir`, which must be inside
-/// the root cache directory given to [`crate::Engine::start`].
-pub fn create_request_context(cache_dir: &Path) -> Option<RequestContext> {
+/// the root cache directory given to [`crate::Engine::start`]. CEF initializes it asynchronously:
+/// browsers can use it once `ready` turns true.
+pub fn create_request_context(cache_dir: &Path, ready: Arc<AtomicBool>) -> Option<RequestContext> {
     let languages = crate::display::preferred_languages();
     let settings = RequestContextSettings {
         cache_path: CefString::from(cache_dir.to_string_lossy().as_ref()),
@@ -104,7 +108,21 @@ pub fn create_request_context(cache_dir: &Path) -> Option<RequestContext> {
         accept_language_list: CefString::from(crate::display::accept_language_list(&languages).as_str()),
         ..Default::default()
     };
-    request_context_create_context(Some(&settings), None)
+    let mut handler = ContextReady::new(ready);
+    request_context_create_context(Some(&settings), Some(&mut handler))
+}
+
+wrap_request_context_handler! {
+    struct ContextReady {
+        ready: Arc<AtomicBool>,
+    }
+
+    // resource_request_handler keeps its generated None, which matches CEF's default.
+    impl RequestContextHandler {
+        fn on_request_context_initialized(&self, _request_context: Option<&mut RequestContext>) {
+            self.ready.store(true, Ordering::Release);
+        }
+    }
 }
 
 /// Everything a new browser reports into: its page state, the session's network store and the
@@ -157,6 +175,7 @@ fn build_client(display: Display, sinks: BrowserSinks) -> Client {
     GpClient::new(
         GpRenderHandler::new(page.clone(), display),
         GpLoadHandler::new(page.clone(), key, events.clone()),
+        GpDisplayHandler::new(page.clone()),
         GpLifeSpanHandler::new(page),
         GpRequestHandler::new(net, key, events),
     )
@@ -166,6 +185,7 @@ wrap_client! {
     struct GpClient {
         render: RenderHandler,
         load: LoadHandler,
+        display: DisplayHandler,
         life_span: LifeSpanHandler,
         request: RequestHandler,
     }
@@ -177,6 +197,10 @@ wrap_client! {
 
         fn load_handler(&self) -> Option<LoadHandler> {
             Some(self.load.clone())
+        }
+
+        fn display_handler(&self) -> Option<DisplayHandler> {
+            Some(self.display.clone())
         }
 
         fn life_span_handler(&self) -> Option<LifeSpanHandler> {
@@ -329,6 +353,20 @@ wrap_load_handler! {
                 let code = format!("{error_code:?}");
                 let _ = self.events.send(EngineEvent::LoadError { tab: self.key, code, text, url });
             }
+        }
+    }
+}
+
+wrap_display_handler! {
+    struct GpDisplayHandler {
+        page: std::rc::Rc<PageState>,
+    }
+
+    // The int-returning callbacks (tooltip, console message, auto resize, cursor) keep their
+    // generated 0, which matches CEF's default ("not handled").
+    impl DisplayHandler {
+        fn on_title_change(&self, _browser: Option<&mut Browser>, title: Option<&CefString>) {
+            *self.page.title.borrow_mut() = title.map(|t| t.to_string()).unwrap_or_default();
         }
     }
 }
