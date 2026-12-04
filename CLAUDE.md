@@ -113,6 +113,12 @@ chrome has a tab strip and the agent's timeline (MCP tools take an optional `rea
   mouse is mapped into it; events go to egui first and reach the page only when they are over it.
 * The timeline lives in core (`Runtime::begin_action` / `end_action`); the MCP server opens one entry per tool call
   (`Ghostpane::begin` / `end`), and references are named from the last snapshot (`Runtime::ref_label`).
+* Event loop (`crates/cli/src/driver.rs`): with a display, winit runs the loop (`run_app_on_demand`) and wakes the
+  app every 8 ms. On macOS CEF's work runs from an `NSTimer` in the common run-loop modes, never between winit pumps:
+  `CefDoMessageLoopWork` dequeues native events and dispatches them to our window, and winit drops events that
+  arrive while its handler isn't installed (with `pump_app_events` that lost mouse presses and releases). The event
+  loop must outlive `Engine::shutdown`, which still dispatches native events (without winit's delegate: abort).
+* egui-winit answers `RedrawRequested` with `repaint: true`; don't pass it to egui, or the window redraws forever.
 * macOS ignores `activateIgnoringOtherApps` since macOS 14: on `show` the window calls `NSApp.activate()` and
   `orderFrontRegardless`, which brings it in front of the app the user works in.
 * Software OSR (`on_paint`, BGRA buffer) is used for now: frames don't depend on a window or GPU device. Page WebGL

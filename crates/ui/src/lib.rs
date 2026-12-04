@@ -245,6 +245,10 @@ impl View {
 
     /// Lets the chrome see a window event first. Returns true when it was meant for the chrome.
     pub fn on_event(&mut self, event: &winit::event::WindowEvent) -> bool {
+        // egui-winit answers a redraw with "repaint", which would request the next redraw forever.
+        if matches!(event, winit::event::WindowEvent::RedrawRequested) {
+            return false;
+        }
         let response = self.egui_input.on_window_event(&self.window, event);
         if response.repaint {
             self.window.request_redraw();
@@ -388,6 +392,7 @@ impl View {
             .get(&egui::ViewportId::ROOT)
             .is_some_and(|v| v.repaint_delay.is_zero());
         rendered.animating = marks_animating || repaint_now;
+
         rendered.actions = actions;
         let prims = self.egui.tessellate(output.shapes, output.pixels_per_point);
         let screen = egui_wgpu::ScreenDescriptor {

@@ -6,6 +6,7 @@
 //!
 //! The same binary is the CEF subprocess entry point (renderer, GPU, utility helpers).
 
+mod driver;
 mod window;
 
 use ghostpane_core::{Event, OpId, OpOutput, Runtime, SessionId, TabId};
@@ -22,8 +23,7 @@ use std::time::{Duration, Instant};
 use window::WindowHost;
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
-use winit::event_loop::{ActiveEventLoop, EventLoop};
-use winit::platform::pump_events::{EventLoopExtPumpEvents, PumpStatus};
+use winit::event_loop::ActiveEventLoop;
 use winit::window::WindowId;
 
 const USAGE: &str = "usage: ghostpane mcp [--show] [--profile NAME] [--profiles DIR] [--size WxH]
@@ -140,33 +140,10 @@ fn run_browser(opts: Options) -> ExitCode {
     };
     eprintln!("profile: {}", engine.profiles_dir().join(&opts.profile).display());
 
-    let mut controller = Controller::new(opts, runtime, session, spawn_stdin_reader());
-    // Without a display server (e.g. a Linux server) there is no event loop: the session runs the
-    // same way, only `show` is unavailable.
-    let mut event_loop = match EventLoop::new() {
-        Ok(event_loop) => Some(event_loop),
-        Err(e) => {
-            eprintln!("no display ({e}): running without a window");
-            None
-        }
-    };
-    loop {
-        engine.do_work();
-        match event_loop.as_mut() {
-            Some(event_loop) => {
-                if let PumpStatus::Exit(_) = event_loop.pump_app_events(Some(Duration::ZERO), &mut controller) {
-                    break;
-                }
-            }
-            None => controller.tick(None),
-        }
-        if controller.finished() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(8));
-    }
-    drop(controller);
-    engine.shutdown();
+    let controller = Controller::new(opts, runtime, session, spawn_stdin_reader());
+    // Without a display server (e.g. a Linux server) the session runs the same way, only `show` is
+    // unavailable.
+    driver::run(engine, controller);
     ExitCode::SUCCESS
 }
 
@@ -206,7 +183,7 @@ fn run_mcp(engine: Engine, runtime: Runtime, opts: Options, out: Option<std::fs:
     let (bridge, calls) = bridge::channel();
     let _server = ghostpane_mcp::spawn_stdio_server(bridge, out);
     eprintln!("ghostpane MCP server on stdio, profile {}", opts.profile);
-    let mut app = McpApp {
+    let app = McpApp {
         host: Host::new(runtime, &opts.profile, opts.size),
         calls,
         window: WindowHost::default(),
@@ -215,30 +192,7 @@ fn run_mcp(engine: Engine, runtime: Runtime, opts: Options, out: Option<std::fs:
         size: opts.size,
         quitting: None,
     };
-    let mut event_loop = match EventLoop::new() {
-        Ok(event_loop) => Some(event_loop),
-        Err(e) => {
-            eprintln!("no display ({e}): running without a window");
-            None
-        }
-    };
-    loop {
-        engine.do_work();
-        match event_loop.as_mut() {
-            Some(event_loop) => {
-                if let PumpStatus::Exit(_) = event_loop.pump_app_events(Some(Duration::ZERO), &mut app) {
-                    break;
-                }
-            }
-            None => app.tick(None),
-        }
-        if app.finished() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(8));
-    }
-    drop(app);
-    engine.shutdown();
+    driver::run(engine, app);
     ExitCode::SUCCESS
 }
 
@@ -308,6 +262,16 @@ impl McpApp {
         self.shown_tab = Some(tab);
         self.window.show(event_loop, &mut self.host.runtime, Some(tab), self.size)?;
         Ok(Value::Null)
+    }
+}
+
+impl driver::App for McpApp {
+    fn tick_headless(&mut self) {
+        self.tick(None);
+    }
+
+    fn finished(&self) -> bool {
+        McpApp::finished(self)
     }
 }
 
@@ -720,7 +684,8 @@ impl Controller {
                 }
             }
         }
-        if self.quitting.is_none() {
+        // Commands act on the first tab: wait until it exists.
+        if self.quitting.is_none() && self.started {
             self.poll_stdin();
             self.run_commands(event_loop);
         }
@@ -743,6 +708,16 @@ impl Controller {
         }
     }
 
+}
+
+impl driver::App for Controller {
+    fn tick_headless(&mut self) {
+        self.tick(None);
+    }
+
+    fn finished(&self) -> bool {
+        Controller::finished(self)
+    }
 }
 
 impl ApplicationHandler for Controller {

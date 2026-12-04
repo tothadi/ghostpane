@@ -145,6 +145,7 @@ impl WindowHost {
             chrome: Chrome { tabs: &tabs, shown: tab, timeline: runtime.timeline() },
         };
         let rendered = view.render(gpu, &model);
+
         self.animating = rendered.animating;
         self.actions.extend(rendered.actions);
         self.marks_seq = shown.map_or(0, |t| t.marks().seq);
@@ -154,8 +155,10 @@ impl WindowHost {
 
     /// Handles a window event for `tab`. Returns true when the user closed the window.
     pub fn handle_event(&mut self, runtime: &mut Runtime, tab: Option<TabId>, event: WindowEvent) -> bool {
-        // The chrome sees every event first; input over it doesn't reach the page.
+        // The chrome sees every event first. Mouse input goes to the page when it is over the page
+        // (egui's own verdict uses the pointer position of its last frame, which lags behind).
         let for_chrome = self.view.as_mut().is_some_and(|v| v.on_event(&event));
+
         match event {
             WindowEvent::CloseRequested => {
                 // Closing the window only hides the session.
@@ -181,7 +184,7 @@ impl WindowHost {
                 }
             }
             WindowEvent::CursorLeft { .. } => self.user_cursor = None,
-            WindowEvent::MouseInput { state, button: MouseButton::Left, .. } if !for_chrome => {
+            WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
                 let Some((x, y)) = self.user_cursor else { return false };
                 let step = match state {
                     ElementState::Pressed => input::Step::MouseDown { x, y },
@@ -189,7 +192,7 @@ impl WindowHost {
                 };
                 Self::user_step(runtime, tab, step);
             }
-            WindowEvent::MouseWheel { delta, .. } if !for_chrome => {
+            WindowEvent::MouseWheel { delta, .. } => {
                 let Some((x, y)) = self.user_cursor else { return false };
                 let (dx, dy) = match delta {
                     MouseScrollDelta::LineDelta(x, y) => ((x * 40.0) as i32, (y * 40.0) as i32),
