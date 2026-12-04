@@ -18,6 +18,8 @@ pub struct WindowHost {
     view: Option<View>,
     /// Last cursor position of the user's own mouse in the window (CSS pixels).
     user_cursor: (i32, i32),
+    /// The title the window shows (the page's title).
+    title: String,
 }
 
 impl WindowHost {
@@ -37,8 +39,9 @@ impl WindowHost {
             .and_then(|t| runtime.tab(t).ok())
             .and_then(|t| t.page().viewport.get())
             .map_or(default_size, |vp| (vp.width, vp.height));
-        let attrs = Window::default_attributes()
-            .with_title("ghostpane")
+        self.title = window_title(runtime, tab);
+        let attrs = platform::attributes(Window::default_attributes())
+            .with_title(&self.title)
             .with_inner_size(LogicalSize::new(width, height));
         let window = Arc::new(event_loop.create_window(attrs).map_err(|e| format!("show: {e}"))?);
         let gpu = self.gpu.get_or_insert_with(Gpu::new);
@@ -46,7 +49,7 @@ impl WindowHost {
         if let Some(tab) = tab {
             self.fit(runtime, tab, window.scale_factor() as f32);
         }
-        window.focus_window();
+        platform::bring_to_front(&window);
         window.request_redraw();
         Ok(())
     }
@@ -81,9 +84,15 @@ impl WindowHost {
         }
     }
 
-    /// Asks for a redraw when the tab painted a new frame.
-    pub fn redraw_if_needed(&self, runtime: &Runtime, tab: Option<TabId>) {
-        let (Some(view), Some(t)) = (&self.view, tab.and_then(|t| runtime.tab(t).ok())) else { return };
+    /// Keeps the window up to date with the tab: title, and a redraw when it painted a new frame.
+    pub fn update(&mut self, runtime: &Runtime, tab: Option<TabId>) {
+        let Some(view) = &self.view else { return };
+        let title = window_title(runtime, tab);
+        if title != self.title {
+            view.window.set_title(&title);
+            self.title = title;
+        }
+        let Some(t) = tab.and_then(|t| runtime.tab(t).ok()) else { return };
         if view.needs_upload(&t.page().frame.borrow()) {
             view.window.request_redraw();
         }
@@ -172,5 +181,115 @@ impl WindowHost {
         if let Some(tab) = tab {
             let _ = runtime.send_user_step(tab, step);
         }
+    }
+}
+
+/// "Page title – ghostpane", like Chrome's "Page title - Google Chrome"; the URL until the page has
+/// a title.
+fn window_title(runtime: &Runtime, tab: Option<TabId>) -> String {
+    let page = tab.and_then(|t| runtime.tab(t).ok()).map(|t| {
+        let title = t.title();
+        if title.is_empty() { t.url() } else { title }
+    });
+    match page {
+        Some(page) if !page.is_empty() => format!("{page} – ghostpane"),
+        _ => "ghostpane".into(),
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod platform {
+    use objc2_app_kit::{NSApplication, NSView};
+    use objc2_foundation::MainThreadMarker;
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use winit::window::{Window, WindowAttributes};
+
+    pub fn attributes(attrs: WindowAttributes) -> WindowAttributes {
+        attrs
+    }
+
+    /// `show` is a request from the agent while the user works in another app (the terminal, the
+    /// editor). macOS no longer lets an app take the focus (`activateIgnoringOtherApps` is ignored
+    /// since macOS 14), so the window is put in front of the other apps' windows without taking the
+    /// keyboard; one click focuses it.
+    pub fn bring_to_front(window: &Window) {
+        window.focus_window();
+        let Some(mtm) = MainThreadMarker::new() else { return };
+        // SAFETY: on the main thread; the AppKit handle's view belongs to this window and lives as
+        // long as `window`.
+        unsafe {
+            NSApplication::sharedApplication(mtm).activate();
+            if let Ok(handle) = window.window_handle()
+                && let RawWindowHandle::AppKit(h) = handle.as_raw()
+                && let Some(ns_window) = h.ns_view.cast::<NSView>().as_ref().window()
+            {
+                ns_window.orderFrontRegardless();
+            }
+        }
+    }
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+mod platform {
+    use winit::platform::wayland::WindowAttributesExtWayland;
+    use winit::platform::x11::WindowAttributesExtX11;
+    use winit::window::{Icon, Window, WindowAttributes};
+
+    /// The desktop matches windows to their `.desktop` file (and icon) by this name: the Wayland
+    /// `app_id` and the X11 `WM_CLASS`.
+    const APP_ID: &str = "ghostpane";
+
+    pub fn attributes(attrs: WindowAttributes) -> WindowAttributes {
+        let attrs = WindowAttributesExtWayland::with_name(attrs, APP_ID, APP_ID);
+        let attrs = WindowAttributesExtX11::with_name(attrs, APP_ID, APP_ID);
+        // X11 takes the icon from the window; Wayland only through the `.desktop` file.
+        attrs.with_window_icon(icon())
+    }
+
+    pub fn bring_to_front(window: &Window) {
+        window.focus_window();
+    }
+
+    /// The app icon at 256 px, from the 1024 px brand PNG.
+    fn icon() -> Option<Icon> {
+        const PNG: &[u8] = include_bytes!("../../../assets/brand/app-icon-1024.png");
+        const FACTOR: u32 = 4;
+        let mut decoder = png::Decoder::new(std::io::Cursor::new(PNG));
+        decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::ALPHA);
+        let mut reader = decoder.read_info().ok()?;
+        let mut rgba = vec![0; reader.output_buffer_size()?];
+        let info = reader.next_frame(&mut rgba).ok()?;
+        if info.color_type != png::ColorType::Rgba || info.bit_depth != png::BitDepth::Eight {
+            return None;
+        }
+        let (w, h) = (info.width / FACTOR, info.height / FACTOR);
+        let mut small = vec![0u8; (w * h * 4) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                for c in 0..4 {
+                    let mut acc = 0u32;
+                    for dy in 0..FACTOR {
+                        for dx in 0..FACTOR {
+                            acc += rgba[(((y * FACTOR + dy) * info.width + x * FACTOR + dx) * 4 + c) as usize] as u32;
+                        }
+                    }
+                    small[((y * w + x) * 4 + c) as usize] = (acc / (FACTOR * FACTOR)) as u8;
+                }
+            }
+        }
+        Icon::from_rgba(small, w, h).ok()
+    }
+}
+
+#[cfg(not(unix))]
+mod platform {
+    use winit::window::{Window, WindowAttributes};
+
+    pub fn attributes(attrs: WindowAttributes) -> WindowAttributes {
+        attrs
+    }
+
+    pub fn bring_to_front(window: &Window) {
+        window.focus_window();
     }
 }

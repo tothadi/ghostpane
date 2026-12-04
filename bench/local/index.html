@@ -4,6 +4,10 @@
 <body>
 <input id="q" style="position:absolute;left:20px;top:40px;height:40px" placeholder="type here">
 <button id="b">Load data</button>
+<select id="s" style="position:absolute;left:260px;top:120px;height:50px;font-size:20px"><option>Liverpool</option><option>Arsenal</option><option>Chelsea</option><option>Everton</option></select>
+<select id="u" style="position:absolute;left:800px;bottom:8px;font-size:20px"><option>Home</option><option>Away</option></select>
+<select id="v" style="position:absolute;right:4px;top:300px;width:90px;font-size:20px"><option>Short</option><option>A much longer option label</option></select>
+<select id="t" style="position:absolute;left:520px;bottom:8px;font-size:20px"><option>Round 1</option><option>Round 2</option><option>Round 3</option><option>Round 4</option><option>Round 5</option><option>Round 6</option><option>Round 7</option><option>Round 8</option><option>Round 9</option><option>Round 10</option><option>Round 11</option><option>Round 12</option><option>Round 13</option><option>Round 14</option><option>Round 15</option><option>Round 16</option><option>Round 17</option><option>Round 18</option><option>Round 19</option><option>Round 20</option></select>
 <div id="log"></div>
 <script>
 const log = (m) => { document.getElementById('log').textContent += m + '\n'; };
@@ -15,6 +19,7 @@ document.getElementById('b').addEventListener('click', async e => {
   const j = await r.json();
   log('fetched ' + j.items.length + ' items');
 });
+for (const id of ['s', 't', 'u', 'v']) document.getElementById(id).addEventListener('change', e => log('select ' + id + '=' + e.target.value + ' trusted=' + e.isTrusted));
 log('ua=' + navigator.userAgent);
 log('brands=' + JSON.stringify((navigator.userAgentData||{}).brands));
 log('webdriver=' + navigator.webdriver + ' visibility=' + document.visibilityState + ' focus=' + document.hasFocus());

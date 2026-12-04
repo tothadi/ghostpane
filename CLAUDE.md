@@ -6,8 +6,8 @@ user takeover on demand. **Read [README.md](README.md) first**: goals, architect
 Status (2026-12-04): M1 done. `ghostpane mcp` serves the browser tools to agents over stdio on macOS arm64 and Linux
 x86_64 (also without a display): sessions per profile, tabs, snapshots with references, human-like host input,
 network store, isolated-world eval; end-to-end run in `examples/sofascore/`. M0 benchmark and fingerprint results are
-in `bench/`; Windows is moved to M4. Next: M2 (window UI). Known gaps: on `show` the window doesn't activate itself
-(macOS); native `<select>` popups aren't drawn (keyboard selection works); the Linux window has no icon (`app_id`).
+in `bench/`; Windows is moved to M4. M2 (window UI) in progress: native `<select>` popups are drawn, the window comes
+to the front on `show` and carries the page title.
 
 ## Working with developers
 
@@ -99,6 +99,12 @@ in `bench/`; Windows is moved to M4. Next: M2 (window UI). Known gaps: on `show`
 * Locale: CEF defaults to en-US; `Settings.locale` and `accept_language_list` come from the macOS language list,
   expanded like Chrome (`hu-HU, en-US` → `hu-HU,hu,en-US,en`). `windowless_frame_rate` is 60 (CEF's software OSR
   maximum; the default 30 shows up in `requestAnimationFrame` timing).
+* Popup widgets (native `<select>` dropdowns, date pickers) paint separately (`PaintElementType::POPUP`, placed by
+  `on_popup_size`). The engine draws them into the tab's frame, so the window and screenshots show them. A popup
+  that sticks out of the view is moved inside it, like cefclient does; mouse events over it are shifted back to where
+  Chromium placed it (`PageState::to_widget`, applied in `Step::send`). Send all mouse input through `Step::send`.
+* macOS ignores `activateIgnoringOtherApps` since macOS 14: on `show` the window calls `NSApp.activate()` and
+  `orderFrontRegardless`, which brings it in front of the app the user works in.
 * Software OSR (`on_paint`, BGRA buffer) is used for now: frames don't depend on a window or GPU device. Page WebGL
   still runs on the real GPU (ANGLE Metal on the Mac). OSR's default background is transparent (alpha 0), so
   `BrowserSettings.background_color` is set to opaque white like Chrome; PNG viewers hide this bug, the window doesn't.
@@ -106,9 +112,10 @@ in `bench/`; Windows is moved to M4. Next: M2 (window UI). Known gaps: on `show`
   start ("Missing X server"), and so does winit's event loop. ghostpane then switches to `ozone-platform=headless` and
   ANGLE on Vulkan (`use-angle=vulkan`, `enable-features=Vulkan`): WebGL reports the real GPU, or CEF's bundled
   SwiftShader without one (a strong bot signal on GPU-less servers). No Xvfb needed; `show` answers `err show: no
-  display`. With a display (KDE Wayland) the window works. Packaging gaps for M4: the binary needs `rpath $ORIGIN` to
-  find `libcef.so` next to it (tested with `LD_LIBRARY_PATH`), and the window icon needs an `app_id` plus an installed
-  `.desktop` file (KDE shows a generic "W" otherwise). The release build's frame rate on Linux is still to be measured
+  display`. With a display (KDE Wayland) the window works. The window's `app_id` / `WM_CLASS` is `ghostpane`
+  and X11 gets the icon from the window. Packaging gaps for M4: the binary needs `rpath $ORIGIN` to find `libcef.so`
+  next to it (tested with `LD_LIBRARY_PATH`), and Wayland shows the icon only from an installed `ghostpane.desktop`
+  (KDE shows a generic "W" otherwise). The release build's frame rate on Linux is still to be measured
   (47 fps in a debug build in the VM).
 * `GHOSTPANE_CHROMIUM_SWITCHES` passes extra Chromium switches for experiments (development only; remote debugging
   and `enable-automation` are refused).

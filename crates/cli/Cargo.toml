@@ -27,3 +27,10 @@ winit.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-foundation.workspace = true
+objc2-app-kit.workspace = true
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+png.workspace = true

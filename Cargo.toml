@@ -24,4 +24,4 @@ serde_json = "1"
 libc = "0.2"
 # macOS system queries (screen, languages); same objc2 generation as winit 0.30.
 objc2-foundation = { version = "0.2", features = ["NSArray", "NSEnumerator", "NSGeometry", "NSLocale", "NSString", "NSThread"] }
-objc2-app-kit = { version = "0.2", features = ["NSScreen"] }
+objc2-app-kit = { version = "0.2", features = ["NSApplication", "NSResponder", "NSScreen", "NSView", "NSWindow"] }

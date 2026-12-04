@@ -77,6 +77,123 @@ pub struct PageState {
     pub closed: Cell<bool>,
     /// The page's title (`document.title`), as reported by CEF.
     pub title: RefCell<String>,
+    /// An open popup widget (a `<select>` dropdown), composited into `frame`.
+    popup: RefCell<Popup>,
+}
+
+/// Popup widgets (native `<select>` dropdowns, date pickers) paint into a buffer of their own. They
+/// are drawn over the view in `frame`, so the window and screenshots both show them.
+#[derive(Default)]
+struct Popup {
+    /// Where Chromium placed the popup (CSS pixels, view coordinates).
+    rect: Option<Rect>,
+    /// Where it is drawn: `rect` moved inside the view, like cefclient does. Mouse events over the
+    /// drawn popup are shifted back by the difference.
+    shown: Option<Rect>,
+    /// The popup's pixels (BGRA, physical) and their size; empty until it paints.
+    bgra: Vec<u8>,
+    size: (u32, u32),
+    /// The view's own pixels while a popup covers part of `frame`.
+    view: Vec<u8>,
+}
+
+impl PageState {
+    /// Maps a point in view coordinates (CSS pixels) to where Chromium expects it: points over a
+    /// popup that was moved to fit inside the view are shifted to the popup's own position.
+    pub fn to_widget(&self, x: i32, y: i32) -> (i32, i32) {
+        let popup = self.popup.borrow();
+        match (&popup.rect, &popup.shown) {
+            (Some(r), Some(s)) if x >= s.x && x < s.x + s.width && y >= s.y && y < s.y + s.height => {
+                (x + r.x - s.x, y + r.y - s.y)
+            }
+            _ => (x, y),
+        }
+    }
+
+    /// Stores a view paint and draws an open popup over it.
+    fn paint_view(&self, pixels: &[u8], width: u32, height: u32) {
+        let mut popup = self.popup.borrow_mut();
+        let mut frame = self.frame.borrow_mut();
+        frame.width = width;
+        frame.height = height;
+        frame.bgra.clear();
+        frame.bgra.extend_from_slice(pixels);
+        if !popup.bgra.is_empty() {
+            popup.view.clear();
+            popup.view.extend_from_slice(pixels);
+            self.draw_popup(&popup, &mut frame);
+        }
+        frame.seq += 1;
+    }
+
+    fn paint_popup(&self, pixels: &[u8], width: u32, height: u32) {
+        let mut popup = self.popup.borrow_mut();
+        if popup.shown.is_none() {
+            return;
+        }
+        let mut frame = self.frame.borrow_mut();
+        if popup.bgra.is_empty() || popup.view.len() != frame.bgra.len() {
+            popup.view = frame.bgra.clone();
+        } else {
+            // Restore the view under the previous popup paint, which may have been larger.
+            let view = std::mem::take(&mut popup.view);
+            frame.bgra.copy_from_slice(&view);
+            popup.view = view;
+        }
+        popup.bgra.clear();
+        popup.bgra.extend_from_slice(pixels);
+        popup.size = (width, height);
+        self.draw_popup(&popup, &mut frame);
+        frame.seq += 1;
+    }
+
+    fn place_popup(&self, rect: Rect) {
+        let vp = self.viewport.get();
+        let (vw, vh) = vp.map_or((i32::MAX, i32::MAX), |vp| (vp.width as i32, vp.height as i32));
+        let mut shown = rect.clone();
+        shown.x = shown.x.min(vw - shown.width).max(0);
+        shown.y = shown.y.min(vh - shown.height).max(0);
+        let mut popup = self.popup.borrow_mut();
+        popup.rect = Some(rect);
+        popup.shown = Some(shown);
+    }
+
+    fn close_popup(&self) {
+        let mut popup = self.popup.borrow_mut();
+        let had_pixels = !popup.bgra.is_empty();
+        let view = std::mem::take(&mut popup.view);
+        *popup = Popup::default();
+        let mut frame = self.frame.borrow_mut();
+        if had_pixels && view.len() == frame.bgra.len() {
+            frame.bgra = view;
+            frame.seq += 1;
+        }
+    }
+
+    /// Copies the popup's pixels into the frame at its shown position, clipped to the frame.
+    fn draw_popup(&self, popup: &Popup, frame: &mut PaintFrame) {
+        let Some(shown) = &popup.shown else { return };
+        let scale = self.viewport.get().map_or(1.0, |vp| vp.scale);
+        let (pw, ph) = popup.size;
+        let x0 = (shown.x as f32 * scale).round() as i64;
+        let y0 = (shown.y as f32 * scale).round() as i64;
+        let (fw, fh) = (frame.width as i64, frame.height as i64);
+        let left = x0.max(0);
+        let right = (x0 + pw as i64).min(fw);
+        if right <= left {
+            return;
+        }
+        for row in 0..ph as i64 {
+            let y = y0 + row;
+            if y < 0 || y >= fh {
+                continue;
+            }
+            let src = ((row * pw as i64 + (left - x0)) * 4) as usize;
+            let dst = ((y * fw + left) * 4) as usize;
+            let len = ((right - left) * 4) as usize;
+            frame.bgra[dst..dst + len].copy_from_slice(&popup.bgra[src..src + len]);
+        }
+    }
 }
 
 /// A captured response: JSON from any request, or the page's own HTML document.
@@ -296,19 +413,29 @@ wrap_render_handler! {
             width: c_int,
             height: c_int,
         ) {
-            // Popup widgets (e.g. <select> dropdowns) are not composited yet (M2).
-            if type_ != PaintElementType::VIEW || buffer.is_null() || width <= 0 || height <= 0 {
+            if buffer.is_null() || width <= 0 || height <= 0 {
                 return;
             }
             let len = width as usize * height as usize * 4;
             // SAFETY: CEF guarantees `buffer` holds width * height BGRA pixels for this call.
             let pixels = unsafe { std::slice::from_raw_parts(buffer, len) };
-            let mut frame = self.page.frame.borrow_mut();
-            frame.width = width as u32;
-            frame.height = height as u32;
-            frame.bgra.clear();
-            frame.bgra.extend_from_slice(pixels);
-            frame.seq += 1;
+            if type_ == PaintElementType::POPUP {
+                self.page.paint_popup(pixels, width as u32, height as u32);
+            } else {
+                self.page.paint_view(pixels, width as u32, height as u32);
+            }
+        }
+
+        fn on_popup_show(&self, _browser: Option<&mut Browser>, show: c_int) {
+            if show == 0 {
+                self.page.close_popup();
+            }
+        }
+
+        fn on_popup_size(&self, _browser: Option<&mut Browser>, rect: Option<&Rect>) {
+            if let Some(rect) = rect {
+                self.page.place_popup(rect.clone());
+            }
         }
     }
 }

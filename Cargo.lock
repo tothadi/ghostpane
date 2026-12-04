@@ -1005,6 +1005,9 @@ dependencies = [
  "ghostpane-mcp",
  "ghostpane-ui",
  "libc",
+ "objc2-app-kit",
+ "objc2-foundation 0.2.2",
+ "png",
  "serde_json",
  "winit",
 ]

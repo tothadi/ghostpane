@@ -350,7 +350,7 @@ impl Runtime {
             if matches!(step, Step::MouseDown { .. }) {
                 host.set_focus(1);
             }
-            step.send(&host);
+            step.send(&host, &t.page);
         }
         Ok(())
     }
@@ -427,7 +427,7 @@ impl Runtime {
             }
             if let Some(host) = t.browser.host() {
                 for step in steps {
-                    step.send(&host);
+                    step.send(&host, &t.page);
                 }
             }
         }
