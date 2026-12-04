@@ -13,16 +13,21 @@ pub use host::{Handled, Host};
 use bridge::{Bridge, Request};
 use rmcp::ServiceExt;
 
-/// Starts the MCP server on stdin/stdout in a thread of its own. When the client disconnects, the
-/// server sends [`Request::Shutdown`].
-pub fn spawn_stdio_server(bridge: Bridge) -> std::thread::JoinHandle<()> {
+/// Starts the MCP server on stdin and `out` (stdout when `None`) in a thread of its own. When the
+/// client disconnects, the server sends [`Request::Shutdown`].
+pub fn spawn_stdio_server(bridge: Bridge, out: Option<std::fs::File>) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .expect("cannot start the tokio runtime");
         runtime.block_on(async {
-            match server::Ghostpane::new(bridge.clone()).serve(rmcp::transport::stdio()).await {
+            let service = server::Ghostpane::new(bridge.clone());
+            let served = match out {
+                Some(out) => service.serve((tokio::io::stdin(), tokio::fs::File::from_std(out))).await,
+                None => service.serve(rmcp::transport::stdio()).await,
+            };
+            match served {
                 Ok(running) => {
                     let _ = running.waiting().await;
                 }

@@ -101,6 +101,19 @@ impl Options {
 }
 
 fn run_browser(opts: Options) -> ExitCode {
+    // MCP: stdout belongs to the protocol. Keep a copy for it and point stdout at stderr before CEF
+    // starts, so nothing else (Chromium messages, subprocesses) can write into the protocol stream.
+    let protocol_out = if opts.mcp {
+        match protocol_stdout() {
+            Ok(out) => out,
+            Err(e) => {
+                eprintln!("cannot set up stdout for MCP: {e}");
+                return ExitCode::FAILURE;
+            }
+        }
+    } else {
+        None
+    };
     let cwd = std::env::current_dir().expect("no cwd");
     let profiles_dir = match &opts.profiles {
         Some(dir) => cwd.join(dir),
@@ -115,7 +128,7 @@ fn run_browser(opts: Options) -> ExitCode {
     };
     let mut runtime = Runtime::new(engine.profiles_dir());
     if opts.mcp {
-        return run_mcp(engine, runtime, opts);
+        return run_mcp(engine, runtime, opts, protocol_out);
     }
     let session = match runtime.open_session(&opts.profile) {
         Ok(session) => session,
@@ -173,9 +186,25 @@ fn spawn_stdin_reader() -> Receiver<String> {
 // ---------------------------------------------------------------------------------------------
 // MCP front end
 
-fn run_mcp(engine: Engine, runtime: Runtime, opts: Options) -> ExitCode {
+#[cfg(unix)]
+fn protocol_stdout() -> std::io::Result<Option<std::fs::File>> {
+    use std::os::fd::AsFd;
+    let protocol = std::io::stdout().as_fd().try_clone_to_owned()?;
+    // SAFETY: dup2 on the process's own standard descriptors.
+    if unsafe { libc::dup2(2, 1) } < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(Some(std::fs::File::from(protocol)))
+}
+
+#[cfg(not(unix))]
+fn protocol_stdout() -> std::io::Result<Option<std::fs::File>> {
+    Ok(None)
+}
+
+fn run_mcp(engine: Engine, runtime: Runtime, opts: Options, out: Option<std::fs::File>) -> ExitCode {
     let (bridge, calls) = bridge::channel();
-    let _server = ghostpane_mcp::spawn_stdio_server(bridge);
+    let _server = ghostpane_mcp::spawn_stdio_server(bridge, out);
     eprintln!("ghostpane MCP server on stdio, profile {}", opts.profile);
     let mut app = McpApp {
         host: Host::new(runtime, &opts.profile, opts.size),

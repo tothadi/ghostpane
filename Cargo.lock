@@ -1004,6 +1004,7 @@ dependencies = [
  "ghostpane-engine",
  "ghostpane-mcp",
  "ghostpane-ui",
+ "libc",
  "serde_json",
  "winit",
 ]
@@ -1022,6 +1023,7 @@ name = "ghostpane-engine"
 version = "0.0.1"
 dependencies = [
  "cef",
+ "libc",
  "objc2-app-kit",
  "objc2-foundation 0.2.2",
 ]

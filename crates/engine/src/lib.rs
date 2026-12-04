@@ -61,6 +61,15 @@ impl Engine {
     /// [`browser::create_request_context`]) live in subdirectories of `profiles_dir`; the global
     /// context keeps its data in `profiles_dir/default`.
     pub fn start(profiles_dir: &Path) -> Result<Engine, String> {
+        // Chromium lets one process use a root cache directory; a second one hands over to it
+        // ("Opening in existing browser session", printed on stdout) and exits.
+        #[cfg(unix)]
+        if let Some(owner) = singleton_owner(profiles_dir) {
+            return Err(format!(
+                "{} is in use by another ghostpane (pid {owner}); give this one its own directory with --profiles",
+                profiles_dir.display()
+            ));
+        }
         #[cfg(target_os = "macos")]
         let loader = load_framework(false);
         let _ = api_hash(sys::CEF_API_VERSION_LAST, 0);
@@ -115,6 +124,19 @@ impl Engine {
     pub fn shutdown(self) {
         shutdown();
     }
+}
+
+/// The live process holding Chromium's singleton lock on `dir` (a `SingletonLock` symlink to
+/// `host-pid`), if any.
+#[cfg(unix)]
+fn singleton_owner(dir: &Path) -> Option<i32> {
+    let target = std::fs::read_link(dir.join("SingletonLock")).ok()?;
+    let pid: i32 = target.to_string_lossy().rsplit('-').next()?.parse().ok()?;
+    // Signal 0 only checks that the process exists.
+    // SAFETY: kill with signal 0 has no effect on the target.
+    let alive = unsafe { libc::kill(pid, 0) } == 0
+        || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
+    (alive && pid != std::process::id() as i32).then_some(pid)
 }
 
 wrap_app! {

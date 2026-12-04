@@ -10,6 +10,9 @@ publish.workspace = true
 [dependencies]
 cef = { workspace = true, features = ["sandbox"] }
 
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-foundation.workspace = true
 objc2-app-kit.workspace = true
