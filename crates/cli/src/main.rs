@@ -7,6 +7,7 @@
 //! The same binary is the CEF subprocess entry point (renderer, GPU, utility helpers).
 
 mod driver;
+mod notify;
 mod window;
 
 use ghostpane_core::{Event, OpId, OpOutput, Runtime, SessionId, TabId};
@@ -31,6 +32,7 @@ use winit::window::WindowId;
 const USAGE: &str = "usage: ghostpane mcp [--show] [--profile NAME] [--profiles DIR] [--size WxH]
        ghostpane serve [--listen ADDR] [--token-file PATH] [--show] [--profile NAME] [--profiles DIR] [--size WxH]
        ghostpane view [--profiles DIR]
+       (serve, mcp --viewer: [--public-url URL] [--notify-webhook URL [--notify-template JSON]])
        ghostpane [--show] [--profile NAME] [--profiles DIR] [--size WxH] [URL]
 
 `ghostpane mcp` serves the browser tools over MCP on stdin/stdout (profile default: mcp).
@@ -39,6 +41,9 @@ const USAGE: &str = "usage: ghostpane mcp [--show] [--profile NAME] [--profiles 
 a loopback address. The same server has the remote viewer at http://ADDR/view (token as ?token=...).
 `ghostpane mcp --viewer ADDR` adds the viewer to the stdio server. `ghostpane view` opens the viewer of the
 `ghostpane serve` running on DIR in the default browser.
+On `handoff`, ghostpane POSTs JSON to --notify-webhook (event, message, url, tab), or --notify-template with
+{message}, {url} and {tab} filled in (e.g. a Telegram sendMessage body). The link is --public-url (the viewer's
+address as the user's devices reach it) or the listen address.
 Profiles live in DIR (default: $GHOSTPANE_PROFILES, else ./profiles).
 
 Commands on stdin, one per line (coordinates in CSS pixels, for the active tab):
@@ -78,6 +83,9 @@ struct Options {
     token_file: Option<PathBuf>,
     /// `mcp --viewer ADDR`: the viewer next to the stdio server.
     viewer: Option<std::net::SocketAddr>,
+    public_url: Option<String>,
+    notify_webhook: Option<String>,
+    notify_template: Option<String>,
     profiles: Option<PathBuf>,
     url: String,
     show: bool,
@@ -92,6 +100,9 @@ impl Options {
             listen: ([127, 0, 0, 1], 7777).into(),
             token_file: None,
             viewer: None,
+            public_url: None,
+            notify_webhook: None,
+            notify_template: None,
             profiles: std::env::var_os("GHOSTPANE_PROFILES").map(PathBuf::from),
             url: "about:blank".into(),
             show: false,
@@ -116,6 +127,14 @@ impl Options {
                     opts.listen = v.parse().map_err(|_| format!("bad address {v}"))?;
                 }
                 "--token-file" => opts.token_file = Some(it.next().ok_or("--token-file needs a path")?.into()),
+                "--public-url" => opts.public_url = Some(it.next().ok_or("--public-url needs a URL")?),
+                "--notify-webhook" => opts.notify_webhook = Some(it.next().ok_or("--notify-webhook needs a URL")?),
+                "--notify-template" => {
+                    let t = it.next().ok_or("--notify-template needs a JSON body")?;
+                    serde_json::from_str::<serde_json::Value>(&t.replace("{tab}", "0"))
+                        .map_err(|e| format!("--notify-template is not JSON: {e}"))?;
+                    opts.notify_template = Some(t);
+                }
                 "--viewer" => {
                     let v = it.next().ok_or("--viewer needs an address like 127.0.0.1:7777")?;
                     opts.viewer = Some(v.parse().map_err(|_| format!("bad address {v}"))?);
@@ -333,6 +352,7 @@ fn run_mcp(
     let hub = viewer::Hub::new();
     let auth = if token.is_some() { "token required" } else { "no token" };
     let mut serving = None;
+    let mut viewer_link = None;
     let http = match transport {
         Transport::Stdio(out) => {
             ghostpane_mcp::spawn_stdio_server(bridge.clone(), out);
@@ -352,6 +372,11 @@ fn run_mcp(
                     serving = Some(serve_file(profiles_dir));
                 }
                 eprintln!("viewer at http://{addr}/view{}", if token.is_some() { "?token=TOKEN" } else { "" });
+                let host = if addr.ip().is_unspecified() { std::net::IpAddr::from([127, 0, 0, 1]) } else { addr.ip() };
+                viewer_link = Some(match &opts.public_url {
+                    Some(base) => format!("{}/view", base.trim_end_matches('/').trim_end_matches("/view")),
+                    None => format!("http://{}/view", std::net::SocketAddr::new(host, addr.port())),
+                });
             }
             Err(e) => {
                 eprintln!("{e}");
@@ -361,11 +386,18 @@ fn run_mcp(
             }
         }
     }
+    let notifier = opts.notify_webhook.clone().map(|webhook| notify::Notifier {
+        webhook,
+        template: opts.notify_template.clone(),
+        link: viewer_link.clone().unwrap_or_default(),
+    });
     let app = McpApp {
         host: Host::new(runtime, &opts.profile, opts.size),
         calls,
         window: WindowHost::default(),
         viewer: viewer::Publisher::new(hub),
+        has_viewer: viewer_link.is_some(),
+        notifier,
         shown_tab: None,
         show_requested: opts.show,
         size: opts.size,
@@ -384,8 +416,11 @@ struct McpApp {
     host: Host,
     calls: Receiver<Call>,
     window: WindowHost,
-    /// Feeds the remote viewer (when one is watching).
+    /// Feeds the remote viewer (when one is watching) and takes the user's input from it.
     viewer: viewer::Publisher,
+    /// The remote viewer is served: a handoff works without a display.
+    has_viewer: bool,
+    notifier: Option<notify::Notifier>,
     /// The tab the window shows.
     shown_tab: Option<TabId>,
     /// `--show`: open the window with the first tab.
@@ -406,6 +441,7 @@ impl McpApp {
             return;
         }
         self.viewer.publish(&self.host.runtime, self.shown_tab);
+        self.apply_viewer_events();
         // The shown tab went away: follow the newest one.
         if self.shown_tab.is_some_and(|t| self.host.runtime.tab(t).is_err()) {
             self.shown_tab = self.host.runtime.tabs().last().map(|t| t.id);
@@ -424,9 +460,7 @@ impl McpApp {
             let answer = match self.host.handle(request) {
                 Handled::Reply(r) => r,
                 Handled::Window(Request::Show { tab }) => self.show(event_loop, tab),
-                Handled::Window(Request::Handoff { tab, message }) => {
-                    self.show(event_loop, tab).inspect(|_| self.host.runtime.hand_over(message))
-                }
+                Handled::Window(Request::Handoff { tab, message }) => self.handoff(event_loop, tab, message),
                 Handled::Window(_) => {
                     // Without the window the user can't act: control goes back to the agent.
                     self.window.hide();
@@ -441,6 +475,62 @@ impl McpApp {
                 }
             };
             let _ = reply.send(answer);
+        }
+    }
+
+    /// The agent hands over: the window (if there is a display) and the viewer show the tab with the
+    /// request, and the user is notified.
+    fn handoff(&mut self, event_loop: Option<&ActiveEventLoop>, tab: Option<TabId>, message: String) -> Result<Value, String> {
+        let tab = tab.or_else(|| self.host.runtime.tabs().last().map(|t| t.id));
+        if let Err(e) = self.show(event_loop, tab)
+            && !self.has_viewer
+        {
+            return Err(format!("{e}, and no remote viewer (ghostpane serve, or mcp --viewer ADDR)"));
+        }
+        if let Some(tab) = tab {
+            self.viewer.select(tab);
+        }
+        if let Some(notifier) = &self.notifier {
+            notifier.handoff(&message, tab);
+        }
+        self.host.runtime.hand_over(message);
+        Ok(Value::Null)
+    }
+
+    /// The user's input in the remote viewer, through the same host-event path as the window's.
+    fn apply_viewer_events(&mut self) {
+        use ghostpane_engine::input::{self, Step};
+        use viewer::ViewerEvent as E;
+        let rt = &mut self.host.runtime;
+        for event in self.viewer.events() {
+            match event {
+                E::PointerMove { tab, x, y } => {
+                    let _ = rt.send_user_step(tab, Step::MouseMove { x, y, modifiers: 0 });
+                }
+                E::PointerDown { tab, x, y } => {
+                    rt.user_takes_control();
+                    let _ = rt.send_user_step(tab, Step::MouseDown { x, y });
+                }
+                E::PointerUp { tab, x, y } => {
+                    let _ = rt.send_user_step(tab, Step::MouseUp { x, y });
+                }
+                // The browser's positive dy scrolls down, CEF's scrolls up.
+                E::Wheel { tab, x, y, dx, dy } => {
+                    rt.user_takes_control();
+                    let _ = rt.send_user_step(tab, Step::Wheel { x, y, dx: -dx, dy: -dy });
+                }
+                E::Key { tab, key } => {
+                    if let Some(events) = input::named_key_events(&key) {
+                        rt.user_takes_control();
+                        let _ = rt.send_keys_now(tab, events);
+                    }
+                }
+                E::Text { tab, text } => {
+                    rt.user_takes_control();
+                    let _ = rt.send_keys_now(tab, text.chars().flat_map(input::char_key_events).collect());
+                }
+                E::HandBack => rt.hand_back(),
+            }
         }
     }
 

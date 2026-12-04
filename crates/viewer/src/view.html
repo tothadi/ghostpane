@@ -32,6 +32,10 @@
     background: var(--accent); border-radius: 1px; }
   #control { color: var(--secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 40%; }
   #control.asks { color: var(--primary); }
+  #handback { background: var(--accent); color: #000; }
+  #handback:hover { background: #34c993; color: #000; }
+  #stage { outline: none; }
+  #overlay { touch-action: none; cursor: default; }
   #toggle.on { background: var(--raised); color: var(--primary); }
   main { position: relative; overflow: hidden; display: flex; align-items: flex-start; justify-content: center;
     background: #0f1114; }
@@ -62,10 +66,11 @@
   <span id="live" title="Disconnected"></span>
   <nav id="tabs"></nav>
   <span id="control"></span>
+  <button id="handback" hidden>Hand back to agent</button>
   <button id="toggle" class="on">Timeline</button>
 </header>
 <main>
-  <div id="stage"><img id="frame" alt=""><canvas id="overlay"></canvas></div>
+  <div id="stage" tabindex="0"><img id="frame" alt=""><canvas id="overlay"></canvas></div>
   <div id="empty">Waiting for the session</div>
 </main>
 <aside><h2>Timeline</h2><div id="timeline"></div></aside>
@@ -131,8 +136,9 @@ function renderState() {
   const c = state.control || {};
   const control = $("control");
   control.className = c.request ? "asks" : "";
-  control.textContent = c.user ? (c.request ? `Agent asks: ${c.request}` : "The user has control") : "";
+  control.textContent = c.user ? (c.request ? `Agent asks: ${c.request}` : "You have control") : "";
   control.title = c.request || "";
+  $("handback").hidden = !c.user;
   if (!state.shown) $("empty").hidden = false;
   layout();
 }
@@ -248,6 +254,72 @@ function pointer(ctx, x, y) {
   path(0, 0); ctx.fillStyle = ACCENT; ctx.fill();
   ctx.strokeStyle = "#fff"; ctx.lineWidth = 1.4; ctx.stroke();
 }
+
+// The user's own input on the page: mouse, touch (a tap clicks, a drag scrolls), wheel and keys. Clicking,
+// scrolling or typing takes control from the agent.
+const overlay = $("overlay");
+function pagePoint(e) {
+  const r = overlay.getBoundingClientRect();
+  const k = state.viewport ? r.width / state.viewport[0] : 1;
+  return { x: (e.clientX - r.left) / k, y: (e.clientY - r.top) / k };
+}
+function sendPointer(kind, p) { send({ type: "pointer", kind, tab: state.shown, x: p.x, y: p.y }); }
+let lastMove = 0, touch = null;
+overlay.addEventListener("pointerdown", (e) => {
+  if (!state.shown) return;
+  e.preventDefault();
+  $("stage").focus();
+  overlay.setPointerCapture(e.pointerId);
+  const p = pagePoint(e);
+  if (e.pointerType === "touch") { touch = { start: p, last: p, dragging: false }; return; }
+  if (e.button !== 0) return;
+  sendPointer("move", p);
+  sendPointer("down", p);
+});
+overlay.addEventListener("pointermove", (e) => {
+  if (!state.shown) return;
+  const p = pagePoint(e);
+  if (touch) {
+    if (!touch.dragging && Math.hypot(p.x - touch.start.x, p.y - touch.start.y) > 8) touch.dragging = true;
+    if (touch.dragging) {
+      send({ type: "wheel", tab: state.shown, x: touch.start.x, y: touch.start.y, dx: touch.last.x - p.x, dy: touch.last.y - p.y });
+      touch.last = p;
+    }
+    return;
+  }
+  const now = performance.now();
+  if (now - lastMove < 30) return;
+  lastMove = now;
+  sendPointer("move", p);
+});
+overlay.addEventListener("pointerup", (e) => {
+  if (!state.shown) return;
+  const p = pagePoint(e);
+  if (touch) {
+    if (!touch.dragging) { sendPointer("move", touch.start); sendPointer("down", touch.start); sendPointer("up", touch.start); }
+    touch = null;
+    return;
+  }
+  if (e.button === 0) sendPointer("up", p);
+});
+overlay.addEventListener("wheel", (e) => {
+  if (!state.shown) return;
+  e.preventDefault();
+  const k = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? 800 : 1;
+  const p = pagePoint(e);
+  send({ type: "wheel", tab: state.shown, x: p.x, y: p.y, dx: e.deltaX * k, dy: e.deltaY * k });
+}, { passive: false });
+const NAMED = { Enter: "enter", Tab: "tab", Backspace: "backspace", Escape: "escape",
+  ArrowLeft: "left", ArrowRight: "right", ArrowUp: "up", ArrowDown: "down" };
+$("stage").addEventListener("keydown", (e) => {
+  // Shortcuts (copy, reload, ...) stay with the browser.
+  if (!state.shown || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (NAMED[e.key]) send({ type: "key", tab: state.shown, key: NAMED[e.key] });
+  else if (e.key.length === 1) send({ type: "text", tab: state.shown, text: e.key });
+  else return;
+  e.preventDefault();
+});
+$("handback").onclick = () => send({ type: "hand_back" });
 
 $("toggle").onclick = () => {
   document.body.classList.toggle("no-timeline");

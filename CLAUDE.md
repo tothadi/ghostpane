@@ -8,8 +8,8 @@ x86_64 (also without a display): sessions per profile, tabs, snapshots with refe
 network store, isolated-world eval; end-to-end run in `examples/sofascore/`. M0 benchmark and fingerprint results are
 in `bench/`; Windows is moved to M4. M2 (window UI): native `<select>` popups, an overlay with the agent's pointer,
 clicks and target, a tab strip, the agent's timeline (MCP tools take an optional `reason`), takeover and hand-back,
-and the `handoff` tool. M3 in progress: MCP over HTTP (`ghostpane serve`) and the remote viewer (view only);
-next takeover from the viewer, `handoff` without a display and notifications.
+and the `handoff` tool. M3 in progress: MCP over HTTP (`ghostpane serve`), the remote viewer with takeover,
+`handoff` without a display, webhook notifications; next recordings, then domain rules and a request log.
 
 ## Working with developers
 
@@ -129,6 +129,12 @@ next takeover from the viewer, `handoff` without a display and notifications.
   JSON state, the timeline and JPEG frames. The main thread only publishes (`Publisher::publish`, copies into
   `tokio::watch` channels, nothing while nobody watches, frames at most every 90 ms); scaling and JPEG encoding run on
   the server thread. Overlay and timeline are drawn by the page from the same data as the native window.
+* Viewer input: the page sends pointer, wheel, key and text events (CSS pixels of the tab) over the WebSocket; the
+  main thread takes them from `Publisher::events` and applies them like the window's input (`send_user_step`,
+  `user_takes_control`). Touch: a tap clicks, a drag scrolls. Wheel `dy` arrives in browser terms (down positive) and
+  is negated for CEF. Without a display, `handoff` needs the viewer (`serve` or `mcp --viewer`).
+* HTTP auth: bearer header, `ghostpane_token` cookie or `?token=`; a query token gets the cookie set (HttpOnly,
+  SameSite=Strict, 30 days) when the token is cookie-safe, so notification links can leave the token out.
 * SIGTERM and Ctrl-C reach Chromium's own handler too (tokio chains to it), which ends the process after a clean
   shutdown: code after `driver::run` doesn't run then. `ghostpane-serve.json` (for `ghostpane view`) can therefore be
   stale; `view` checks that the address answers.
@@ -178,6 +184,7 @@ that window (`screencapture -l <window id>`), never the whole screen (the develo
 
 * `bench/local/` is a local smoke test (no network beyond 127.0.0.1); run it after engine changes, and
   `bench/local/mcp_smoke.py` (and `--http`) after changes to the MCP tools (it calls every tool over stdio or HTTP).
+  `bench/local/viewer_handoff.py` tests a handoff through the remote viewer and the webhook (run it headless).
 * `bench/fingerprint/` compares ghostpane's fingerprint with installed Chrome (local only); run it after changes
   that touch what the page can observe.
 * Hit real sites sparingly (a handful of requests, no loops), especially protected ones: getting rate limited or

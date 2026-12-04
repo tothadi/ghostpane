@@ -174,13 +174,24 @@ claude mcp add --transport http ghostpane http://server:7777/mcp --header "Autho
 The same server has a **remote viewer** at `http://ADDR/view` (with `?token=TOKEN` when a token is set): the live
 page, the open tabs, the agent's pointer, clicks and target, and its timeline, in any browser, also on a phone.
 `ghostpane view [--profiles DIR]` opens it for the `serve` running on that profiles directory, and
-`ghostpane mcp --viewer ADDR` adds it to the stdio server.
+`ghostpane mcp --viewer ADDR` adds it to the stdio server. In the viewer you can take over like in the window (click,
+tap, scroll, type) and hand back; on a server without a display, `handoff` works through it. A link opened once
+with `?token=` leaves a cookie, so later links without the token work on that device.
+
+On `handoff`, ghostpane can notify you: it POSTs JSON to `--notify-webhook` (`event`, `message`, `url`, `tab`), or
+the `--notify-template` body with `{message}`, `{url}` and `{tab}` filled in. `--public-url` is the viewer's address
+as your devices reach it. A Telegram bot, for example:
+
+```sh
+ghostpane serve --listen 0.0.0.0:7777 --public-url http://ghostpane.lan:7777 \
+  --notify-webhook "https://api.telegram.org/bot$BOT_TOKEN/sendMessage" \
+  --notify-template '{"chat_id": 123456789, "text": "ghostpane: {message}\n{url}"}'
+```
 
 Without `mcp` or `serve`, ghostpane reads line commands from stdin, for development and scripts
 (`ghostpane --help`).
 
-Planned: takeover from the remote viewer, `handoff` without a display, notifications, recordings, domain allow and
-deny lists, a one-shot `fetch` with extraction.
+Planned: recordings, domain allow and deny lists with approval for new domains, a one-shot `fetch` with extraction.
 
 ## Roadmap
 

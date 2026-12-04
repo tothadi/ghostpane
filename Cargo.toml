@@ -27,6 +27,8 @@ egui-winit = { version = "0.38", default-features = false, features = ["wayland"
 png = "0.18"
 serde_json = "1"
 libc = "0.2"
+# Webhook notifications (HTTPS with rustls).
+ureq = { version = "3", default-features = false, features = ["rustls"] }
 # macOS system queries (screen, languages); same objc2 generation as winit 0.30.
 objc2-foundation = { version = "0.2", features = ["NSArray", "NSDate", "NSEnumerator", "NSGeometry", "NSLocale", "NSRunLoop", "NSString", "NSThread", "NSTimer", "block2"] }
 objc2 = "0.5"

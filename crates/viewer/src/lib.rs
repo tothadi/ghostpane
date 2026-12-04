@@ -4,7 +4,8 @@
 //!
 //! The browser runs on the main thread, the viewer on the HTTP server's thread. The main thread only
 //! publishes: [`Publisher::publish`] copies the latest frame and state into watch channels, and only
-//! when someone is watching. Encoding happens on the viewer's side.
+//! when someone is watching. Encoding happens on the viewer's side. What the user does in the page
+//! (mouse, touch, wheel, keys, hand-back) comes back as [`ViewerEvent`]s for the main thread to apply.
 
 use axum::Router;
 use axum::extract::State;
@@ -15,6 +16,7 @@ use ghostpane_core::{Control, Runtime, TabId};
 use serde_json::{Value, json};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
+use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::watch;
@@ -33,6 +35,20 @@ pub struct RawFrame {
     bgra: Vec<u8>,
 }
 
+/// The user's input in the viewer, in CSS pixels of the tab's page.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ViewerEvent {
+    PointerMove { tab: TabId, x: i32, y: i32 },
+    PointerDown { tab: TabId, x: i32, y: i32 },
+    PointerUp { tab: TabId, x: i32, y: i32 },
+    /// Wheel deltas as the browser reports them (positive `dy` scrolls down).
+    Wheel { tab: TabId, x: i32, y: i32, dx: i32, dy: i32 },
+    /// A named key: enter, tab, backspace, escape, left, right, up, down.
+    Key { tab: TabId, key: String },
+    Text { tab: TabId, text: String },
+    HandBack,
+}
+
 /// What the main thread publishes and the viewer's clients read.
 pub struct Hub {
     state: watch::Sender<Arc<String>>,
@@ -40,15 +56,20 @@ pub struct Hub {
     frame: watch::Sender<Option<Arc<RawFrame>>>,
     /// The tab the viewer shows, chosen in the page (all viewers share it).
     selected: Mutex<Option<TabId>>,
+    events_tx: Mutex<mpsc::Sender<ViewerEvent>>,
+    events_rx: Mutex<mpsc::Receiver<ViewerEvent>>,
 }
 
 impl Hub {
     pub fn new() -> Arc<Self> {
+        let (events_tx, events_rx) = mpsc::channel();
         Arc::new(Hub {
             state: watch::channel(Arc::new(String::new())).0,
             timeline: watch::channel(Arc::new(String::new())).0,
             frame: watch::channel(None).0,
             selected: Mutex::new(None),
+            events_tx: Mutex::new(events_tx),
+            events_rx: Mutex::new(events_rx),
         })
     }
 
@@ -70,6 +91,16 @@ pub struct Publisher {
 impl Publisher {
     pub fn new(hub: Arc<Hub>) -> Self {
         Publisher { hub, timeline_seq: None, state_sig: None, frame: None, frame_at: Instant::now(), watched: false }
+    }
+
+    /// What the user did in the viewer since the last call.
+    pub fn events(&self) -> Vec<ViewerEvent> {
+        self.hub.events_rx.lock().unwrap().try_iter().collect()
+    }
+
+    /// Shows `tab` in the viewer (e.g. the tab of a handoff).
+    pub fn select(&self, tab: TabId) {
+        *self.hub.selected.lock().unwrap() = Some(tab);
     }
 
     /// Publishes what changed: the timeline, the state (tabs, control, marks) and, at most every
@@ -245,7 +276,32 @@ fn on_message(hub: &Hub, text: &str) {
         && let Some(tab) = m["tab"].as_u64()
     {
         *hub.selected.lock().unwrap() = Some(tab as TabId);
+        return;
     }
+    if let Some(event) = parse_event(&m) {
+        let _ = hub.events_tx.lock().unwrap().send(event);
+    }
+}
+
+fn parse_event(m: &Value) -> Option<ViewerEvent> {
+    let int = |k: &str| m[k].as_f64().map(|v| v.round() as i32);
+    let tab = || m["tab"].as_u64().map(|t| t as TabId);
+    Some(match m["type"].as_str()? {
+        "pointer" => {
+            let (tab, x, y) = (tab()?, int("x")?, int("y")?);
+            match m["kind"].as_str()? {
+                "move" => ViewerEvent::PointerMove { tab, x, y },
+                "down" => ViewerEvent::PointerDown { tab, x, y },
+                "up" => ViewerEvent::PointerUp { tab, x, y },
+                _ => return None,
+            }
+        }
+        "wheel" => ViewerEvent::Wheel { tab: tab()?, x: int("x")?, y: int("y")?, dx: int("dx")?, dy: int("dy")? },
+        "key" => ViewerEvent::Key { tab: tab()?, key: m["key"].as_str()?.to_string() },
+        "text" => ViewerEvent::Text { tab: tab()?, text: m["text"].as_str()?.to_string() },
+        "hand_back" => ViewerEvent::HandBack,
+        _ => return None,
+    })
 }
 
 /// Scales the frame down to CSS pixels (box filter) and encodes it as JPEG.
@@ -289,6 +345,16 @@ fn encode(raw: &RawFrame) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_page_events() {
+        let e = |s: &str| parse_event(&serde_json::from_str(s).unwrap());
+        assert_eq!(e(r#"{"type":"pointer","kind":"down","tab":1,"x":10.4,"y":20}"#), Some(ViewerEvent::PointerDown { tab: 1, x: 10, y: 20 }));
+        assert_eq!(e(r#"{"type":"wheel","tab":1,"x":1,"y":2,"dx":0,"dy":120}"#), Some(ViewerEvent::Wheel { tab: 1, x: 1, y: 2, dx: 0, dy: 120 }));
+        assert_eq!(e(r#"{"type":"text","tab":2,"text":"é"}"#), Some(ViewerEvent::Text { tab: 2, text: "é".into() }));
+        assert_eq!(e(r#"{"type":"hand_back"}"#), Some(ViewerEvent::HandBack));
+        assert_eq!(e(r#"{"type":"pointer","kind":"down","x":1,"y":1}"#), None);
+    }
 
     #[test]
     fn encodes_a_scaled_jpeg() {
