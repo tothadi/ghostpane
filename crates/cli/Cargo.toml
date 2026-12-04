@@ -23,6 +23,7 @@ ghostpane-core.workspace = true
 ghostpane-mcp.workspace = true
 serde_json.workspace = true
 ghostpane-ui.workspace = true
+ghostpane-viewer.workspace = true
 winit.workspace = true
 
 [target.'cfg(unix)'.dependencies]

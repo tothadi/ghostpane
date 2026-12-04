@@ -171,11 +171,16 @@ GHOSTPANE_TOKEN=... ghostpane serve --listen 0.0.0.0:7777 --profiles /srv/ghostp
 claude mcp add --transport http ghostpane http://server:7777/mcp --header "Authorization: Bearer ..."
 ```
 
+The same server has a **remote viewer** at `http://ADDR/view` (with `?token=TOKEN` when a token is set): the live
+page, the open tabs, the agent's pointer, clicks and target, and its timeline, in any browser, also on a phone.
+`ghostpane view [--profiles DIR]` opens it for the `serve` running on that profiles directory, and
+`ghostpane mcp --viewer ADDR` adds it to the stdio server.
+
 Without `mcp` or `serve`, ghostpane reads line commands from stdin, for development and scripts
 (`ghostpane --help`).
 
-Planned: a remote viewer in any browser (with takeover, `handoff` without a display, notifications and recordings),
-`ghostpane view` to open it for a running instance, domain allow and deny lists, a one-shot `fetch` with extraction.
+Planned: takeover from the remote viewer, `handoff` without a display, notifications, recordings, domain allow and
+deny lists, a one-shot `fetch` with extraction.
 
 ## Roadmap
 

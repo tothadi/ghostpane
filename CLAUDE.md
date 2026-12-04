@@ -8,7 +8,8 @@ x86_64 (also without a display): sessions per profile, tabs, snapshots with refe
 network store, isolated-world eval; end-to-end run in `examples/sofascore/`. M0 benchmark and fingerprint results are
 in `bench/`; Windows is moved to M4. M2 (window UI): native `<select>` popups, an overlay with the agent's pointer,
 clicks and target, a tab strip, the agent's timeline (MCP tools take an optional `reason`), takeover and hand-back,
-and the `handoff` tool. M3 in progress: MCP over HTTP (`ghostpane serve`); next the remote viewer.
+and the `handoff` tool. M3 in progress: MCP over HTTP (`ghostpane serve`) and the remote viewer (view only);
+next takeover from the viewer, `handoff` without a display and notifications.
 
 ## Working with developers
 
@@ -124,6 +125,13 @@ and the `handoff` tool. M3 in progress: MCP over HTTP (`ghostpane serve`); next 
   refuses agent input and navigation (`USER_IN_CONTROL`) until `hand_back` (the button, closing the window, `hide`,
   or a handoff timing out). The MCP action tools wait for control up to a minute (`agent_turn`); `handoff` hands
   over with a message and waits. Mouse moves alone don't take over.
+* Remote viewer (`crates/viewer`): `/view` is one embedded page (`view.html`, no build step), `/view/ws` streams
+  JSON state, the timeline and JPEG frames. The main thread only publishes (`Publisher::publish`, copies into
+  `tokio::watch` channels, nothing while nobody watches, frames at most every 90 ms); scaling and JPEG encoding run on
+  the server thread. Overlay and timeline are drawn by the page from the same data as the native window.
+* SIGTERM and Ctrl-C reach Chromium's own handler too (tokio chains to it), which ends the process after a clean
+  shutdown: code after `driver::run` doesn't run then. `ghostpane-serve.json` (for `ghostpane view`) can therefore be
+  stale; `view` checks that the address answers.
 * macOS ignores `activateIgnoringOtherApps` since macOS 14: on `show` the window calls `NSApp.activate()` and
   `orderFrontRegardless`, which brings it in front of the app the user works in.
 * Software OSR (`on_paint`, BGRA buffer) is used for now: frames don't depend on a window or GPU device. Page WebGL
@@ -180,7 +188,7 @@ that window (`screencapture -l <window id>`), never the whole screen (the develo
   `profiles/<name>`, the global context uses `profiles/default`. Profiles created before 2026-12-04 kept their data in
   `profiles/<name>/Default/` and start empty under the new layout (sites ask for consent again).
 
-## Layout (`engine`, `core`, `mcp`, `ui` and `cli` exist; the rest is planned)
+## Layout (`engine`, `core`, `mcp`, `ui`, `viewer` and `cli` exist)
 
 ```
 crates/engine/     CEF integration: app, browser hosts, OSR, input, request/response handlers, devtools calls

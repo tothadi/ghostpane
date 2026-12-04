@@ -18,6 +18,8 @@ pub struct HttpOptions {
     /// Required from clients as `Authorization: Bearer <token>` (or the `ghostpane_token` cookie, or
     /// a `token` query parameter for links). `None` only on loopback addresses.
     pub token: Option<String>,
+    /// Serve the MCP endpoint `/mcp` (off when the server only carries the viewer).
+    pub mcp: bool,
     /// More routes on the same server (the viewer), behind the same token.
     pub extra: Option<Router>,
 }
@@ -69,7 +71,7 @@ fn router(bridge: Bridge, opts: &HttpOptions) -> Router {
         Arc::new(LocalSessionManager::default()),
         config,
     );
-    let mut app = Router::new().nest_service("/mcp", mcp);
+    let mut app = if opts.mcp { Router::new().nest_service("/mcp", mcp) } else { Router::new() };
     if let Some(extra) = &opts.extra {
         app = app.merge(extra.clone());
     }
