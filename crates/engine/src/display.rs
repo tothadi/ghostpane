@@ -1,5 +1,5 @@
 //! What the page is told about the machine: the screen it is on and the user's languages. Taken from the
-//! real system, so ghostpane reports what Chrome on the same machine would.
+//! real system, so GhostPane reports what Chrome on the same machine would.
 
 /// Screen geometry in CSS pixels (top-left origin), like `window.screen`.
 #[derive(Clone, Copy, Debug)]

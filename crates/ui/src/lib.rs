@@ -68,7 +68,7 @@ impl Gpu {
         }))
         .expect("no GPU adapter");
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("ghostpane view"),
+            label: Some("GhostPane view"),
             ..Default::default()
         }))
         .expect("cannot create GPU device");

@@ -1,6 +1,6 @@
 [package]
 name = "ghostpane-cli"
-description = "ghostpane binary; also the CEF subprocess entry point"
+description = "GhostPane's binary (`ghostpane`); also the CEF subprocess entry point"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-const INSTRUCTIONS: &str = "ghostpane is a web browser for agents. It renders pages off-screen and acts like a \
+const INSTRUCTIONS: &str = "GhostPane is a web browser for agents. It renders pages off-screen and acts like a \
 person: trusted mouse and keyboard input with human-like timing, a real Chromium engine. Typical flow: `open` a URL \
 (returns a tab id), `snapshot` the page (an outline with references like e12), `click` or `type` by reference, and \
 read data from `network_list` / `network_get` (the page's own JSON responses, often the best source) or `eval`. \
@@ -80,7 +80,7 @@ fn error(e: impl Into<String>) -> Result<CallToolResult, McpError> {
 /// The optional `reason` every action takes.
 #[derive(Deserialize, schemars::JsonSchema)]
 pub struct Why {
-    /// Why you take this step, in a few words (e.g. "Decline cookies"). Shown to the user in the ghostpane window's
+    /// Why you take this step, in a few words (e.g. "Decline cookies"). Shown to the user in the GhostPane window's
     /// timeline.
     reason: Option<String>,
 }
@@ -856,7 +856,7 @@ impl Ghostpane {
 impl ServerHandler for Ghostpane {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_server_info(Implementation::new("ghostpane", env!("CARGO_PKG_VERSION")))
+            .with_server_info(Implementation::new("ghostpane", env!("CARGO_PKG_VERSION")).with_title("GhostPane"))
             .with_instructions(INSTRUCTIONS)
     }
 }

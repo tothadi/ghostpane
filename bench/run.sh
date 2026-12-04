@@ -3,7 +3,7 @@
 #
 # Usage: bench/run.sh SETUP RUN_DIR
 #   SETUP: chrome | chrome-headless | ghostpane-hidden | ghostpane-shown
-#   Screenshots go to RUN_DIR/SETUP/<site>.png; ghostpane events to RUN_DIR/SETUP/events.txt.
+#   Screenshots go to RUN_DIR/SETUP/<site>.png; GhostPane events to RUN_DIR/SETUP/events.txt.
 #
 # Each setup starts from a fresh profile under profiles/. The Chrome baseline is the installed Google Chrome,
 # driven only by opening URLs (no remote debugging, no automation flags); only its own window is captured.
@@ -29,7 +29,7 @@ ghostpane-hidden | ghostpane-shown)
             printf '%s\n' "goto $url" "wait-load" "wait $WAIT" "shot $OUT/$name.png"
         done
         echo quit
-    } | (cd "$ROOT" && target/bundle/ghostpane.app/Contents/MacOS/ghostpane $FLAG --profile "$PROFILE") \
+    } | (cd "$ROOT" && target/bundle/GhostPane.app/Contents/MacOS/ghostpane $FLAG --profile "$PROFILE") \
         >"$OUT/events.txt" 2>"$OUT/stderr.txt"
     ;;
 chrome)
@@ -37,7 +37,7 @@ chrome)
     PROFILE="$ROOT/profiles/bench-chrome"
     rm -rf "$PROFILE"
     swiftc -O -o "$RUN/winid" "$ROOT/bench/macos/winid.swift"
-    # Outer 1280x887 gives the same 1280x800 viewport as ghostpane's default.
+    # Outer 1280x887 gives the same 1280x800 viewport as GhostPane's default.
     "$CHROME" --user-data-dir="$PROFILE" --no-first-run --no-default-browser-check --window-size=1280,887 \
         about:blank >/dev/null 2>&1 &
     PID=$!

@@ -1,4 +1,4 @@
-# Native <select> popups (drawn by ghostpane over the page). See bench/local/README.md.
+# Native <select> popups (drawn by GhostPane over the page). See bench/local/README.md.
 wait-load
 wait 500
 click 330 145

@@ -1,6 +1,6 @@
 [package]
 name = "ghostpane-macos-bundle"
-description = "Builds target/bundle/ghostpane.app with the CEF framework and helper apps"
+description = "Builds target/bundle/GhostPane.app with the CEF framework and helper apps"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

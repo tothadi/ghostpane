@@ -1,4 +1,4 @@
-//! MCP server over stdio or HTTP: ghostpane's browser tools for agents (Claude Code and similar).
+//! MCP server over stdio or HTTP: GhostPane's browser tools for agents (Claude Code and similar).
 //!
 //! The server runs on its own thread with a tokio runtime; the browser stays on the main thread.
 //! Wire them up with [`bridge::channel`]: the server sends [`bridge::Request`]s, the main loop passes

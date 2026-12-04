@@ -55,10 +55,10 @@ mod tests {
 
     #[test]
     fn fills_a_telegram_template() {
-        let t = r#"{"chat_id": 42, "text": "ghostpane: {message}\n{url}"}"#;
+        let t = r#"{"chat_id": 42, "text": "GhostPane: {message}\n{url}"}"#;
         let body = fill(t, "Solve the \"CAPTCHA\"", "http://h:7777/view", Some(3));
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(v["text"], "ghostpane: Solve the \"CAPTCHA\"\nhttp://h:7777/view");
+        assert_eq!(v["text"], "GhostPane: Solve the \"CAPTCHA\"\nhttp://h:7777/view");
     }
 
     #[test]

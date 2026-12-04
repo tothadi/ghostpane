@@ -1,6 +1,6 @@
 [package]
 name = "ghostpane-mcp"
-description = "MCP server: ghostpane's browser tools for agents (stdio and HTTP)"
+description = "MCP server: GhostPane's browser tools for agents (stdio and HTTP)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

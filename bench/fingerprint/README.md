@@ -9,11 +9,11 @@ report per label. `compare.py` prints the signals that differ.
 OUT=/tmp/fp   # any scratch directory; reports contain machine details, keep them out of the repo
 python3 bench/fingerprint/serve.py $OUT 8770 &
 
-# ghostpane, hidden and shown
+# GhostPane, hidden and shown
 printf '%s\n' "goto http://127.0.0.1:8770/fp.html?label=ghostpane-hidden" "wait-load" "wait 5000" "quit" \
-  | target/bundle/ghostpane.app/Contents/MacOS/ghostpane --profile bench-fp
+  | target/bundle/GhostPane.app/Contents/MacOS/ghostpane --profile bench-fp
 printf '%s\n' "goto http://127.0.0.1:8770/fp.html?label=ghostpane-shown" "wait-load" "wait 5000" "quit" \
-  | target/bundle/ghostpane.app/Contents/MacOS/ghostpane --show --profile bench-fp
+  | target/bundle/GhostPane.app/Contents/MacOS/ghostpane --show --profile bench-fp
 
 # Baseline: installed Chrome with a project profile (never a personal one); close it once the report is in
 "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --user-data-dir="$PWD/profiles/chrome-baseline" \
