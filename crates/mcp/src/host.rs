@@ -122,7 +122,8 @@ impl Host {
                     .take(limit)
                     .map(|c| {
                         json!({
-                            "id": c.id, "tab": c.tab, "kind": c.kind.as_str(), "status": c.status,
+                            "id": c.id, "tab": c.tab, "kind": c.kind.as_str(), "method": c.method,
+                            "type": c.resource_type, "status": c.status,
                             "bytes": c.body.len(), "truncated": c.truncated, "mime": c.mime, "url": c.url,
                         })
                     })

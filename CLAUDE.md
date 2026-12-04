@@ -71,6 +71,8 @@ aren't drawn (keyboard selection works).
   opened over the target and swallowed the click). New tabs start the pointer at the viewport centre; an occlusion
   check before the click (`DOM.getNodeForLocation`) is a possible next step.
 * Network capture: CEF resource request handler + response filter, not the DevTools Network domain.
+  HEAD requests are not captured (no body): sofascore probes every data endpoint with HEAD before the GET, which
+  looked like empty copies of responses in the store.
   `ResponseFilter::filter` returns `DONE` when no output is pending and `NEED_MORE_DATA` when it is; CEF also calls it
   with empty input between chunks, so an empty call does not mean end of body. Finalize a capture only in
   `on_resource_load_complete`, otherwise bodies come out truncated (0 bytes or 64 KB).

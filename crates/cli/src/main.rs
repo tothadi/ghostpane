@@ -617,12 +617,15 @@ impl Controller {
                 let net = self.runtime.net(self.session)?.lock().unwrap();
                 for c in net.iter() {
                     println!(
-                        "net id={} tab={} status={} bytes={}{} mime={} url={}",
+                        "net id={} tab={} {} type={} status={} bytes={}{} received={} mime={} url={}",
                         c.id,
                         c.tab,
+                        c.method,
+                        c.resource_type.replace(' ', "-"),
                         c.status,
                         c.body.len(),
                         if c.truncated { "+" } else { "" },
+                        c.received,
                         c.mime,
                         c.url
                     );
