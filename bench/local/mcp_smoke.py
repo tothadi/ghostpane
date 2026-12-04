@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import urllib.error
 import urllib.request
 
@@ -109,6 +110,9 @@ class Http:
         threads = [threading.Thread(target=lambda m=m: results.__setitem__(m["id"], self.post(m))) for m in messages]
         for t in threads:
             t.start()
+            # Separate requests have no order on the wire: give each a head start, so they arrive in
+            # order while the earlier ones are still running.
+            time.sleep(0.05)
         for t in threads:
             t.join()
         return results

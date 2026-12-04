@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ghostpane</title>
+<style>
+  :root {
+    --bg: #16191d; --raised: #22262b; --hairline: rgba(255, 255, 255, 0.07);
+    --primary: #e6e8eb; --secondary: #a3aab3; --muted: #6f7781;
+    --accent: #10b981; --error: #e06c63;
+    --mono: ui-monospace, "SF Mono", Menlo, monospace;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--primary);
+    font: 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  body { display: grid; grid-template-rows: 36px 1fr; grid-template-columns: 1fr 320px; }
+  body.no-timeline { grid-template-columns: 1fr 0; }
+  header { grid-column: 1 / -1; display: flex; align-items: center; gap: 4px; padding: 0 8px;
+    border-bottom: 1px solid var(--hairline); min-width: 0; }
+  #live { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); margin: 0 8px 0 4px; flex: none; }
+  #live.on { background: var(--accent); }
+  #tabs { display: flex; gap: 4px; min-width: 0; overflow: hidden; flex: 1; }
+  button { font: inherit; color: var(--secondary); background: transparent; border: 0; border-radius: 6px;
+    padding: 4px 10px; cursor: pointer; white-space: nowrap; }
+  button:hover { background: var(--raised); color: var(--primary); }
+  button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .tab { position: relative; max-width: 240px; overflow: hidden; text-overflow: ellipsis; }
+  .tab.shown { background: var(--raised); color: var(--primary); }
+  .tab.shown::after { content: ""; position: absolute; left: 10px; right: 10px; bottom: 1px; height: 2px;
+    background: var(--accent); border-radius: 1px; }
+  #control { color: var(--secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 40%; }
+  #control.asks { color: var(--primary); }
+  #toggle.on { background: var(--raised); color: var(--primary); }
+  main { position: relative; overflow: hidden; display: flex; align-items: flex-start; justify-content: center;
+    background: #0f1114; }
+  #stage { position: relative; }
+  #frame, #overlay { position: absolute; left: 0; top: 0; width: 100%; height: 100%; }
+  #frame { background: #fff; }
+  #empty { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); }
+  aside { border-left: 1px solid var(--hairline); padding: 12px; overflow: hidden auto; min-width: 0; }
+  body.no-timeline aside { display: none; }
+  aside h2 { margin: 0 0 8px; font-size: 12px; font-weight: 400; color: var(--secondary); }
+  .row { display: grid; grid-template-columns: 10px 1fr; column-gap: 8px; margin-bottom: 10px; }
+  .dot { width: 6px; height: 6px; border-radius: 50%; margin-top: 6px; background: var(--muted); }
+  .dot.running { background: var(--accent); }
+  .dot.error { background: var(--error); }
+  .row > div { min-width: 0; }
+  .title { overflow-wrap: anywhere; }
+  .meta { font: 11px/1.5 var(--mono); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .err { font-size: 11px; color: var(--error); overflow-wrap: anywhere; }
+  @media (max-width: 900px) {
+    body { grid-template-columns: 1fr; grid-template-rows: 36px auto 1fr; }
+    body.no-timeline { grid-template-columns: 1fr; }
+    aside { border-left: 0; border-top: 1px solid var(--hairline); }
+  }
+</style>
+</head>
+<body>
+<header>
+  <span id="live" title="Disconnected"></span>
+  <nav id="tabs"></nav>
+  <span id="control"></span>
+  <button id="toggle" class="on">Timeline</button>
+</header>
+<main>
+  <div id="stage"><img id="frame" alt=""><canvas id="overlay"></canvas></div>
+  <div id="empty">Waiting for the session</div>
+</main>
+<aside><h2>Timeline</h2><div id="timeline"></div></aside>
+<script>
+"use strict";
+// The token comes once in the link (?token=...); keep it for reconnects, not in the address bar.
+const params = new URLSearchParams(location.search);
+if (params.has("token")) {
+  sessionStorage.setItem("ghostpane-token", params.get("token"));
+  history.replaceState(null, "", location.pathname);
+}
+const token = sessionStorage.getItem("ghostpane-token");
+
+const $ = (id) => document.getElementById(id);
+const ACCENT = "#10b981";
+let state = { tabs: [], shown: null, marks: null, viewport: null, control: { user: false } };
+let marksAt = performance.now();
+let socket = null;
+let lastUrl = null;
+
+function connect() {
+  const scheme = location.protocol === "https:" ? "wss" : "ws";
+  const query = token ? `?token=${encodeURIComponent(token)}` : "";
+  socket = new WebSocket(`${scheme}://${location.host}/view/ws${query}`);
+  socket.binaryType = "blob";
+  socket.onopen = () => { $("live").className = "on"; $("live").title = "Live"; };
+  socket.onclose = () => {
+    $("live").className = ""; $("live").title = "Disconnected, reconnecting";
+    setTimeout(connect, 1500);
+  };
+  socket.onmessage = (event) => {
+    if (event.data instanceof Blob) return showFrame(event.data);
+    const message = JSON.parse(event.data);
+    if (message.type === "state") { state = message; marksAt = performance.now(); renderState(); }
+    if (message.type === "timeline") renderTimeline(message.actions);
+  };
+}
+
+function showFrame(blob) {
+  const url = URL.createObjectURL(blob);
+  const img = $("frame");
+  img.onload = () => { if (lastUrl) URL.revokeObjectURL(lastUrl); lastUrl = url; layout(); };
+  img.src = url;
+  $("empty").hidden = true;
+}
+
+function send(message) {
+  if (socket && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
+}
+
+function renderState() {
+  const tabs = $("tabs");
+  tabs.replaceChildren(...state.tabs.map((t) => {
+    const b = document.createElement("button");
+    b.className = "tab" + (t.id === state.shown ? " shown" : "");
+    b.textContent = t.title || t.url || `Tab ${t.id}`;
+    b.title = t.url;
+    b.onclick = () => send({ type: "show_tab", tab: t.id });
+    return b;
+  }));
+  const shown = state.tabs.find((t) => t.id === state.shown);
+  document.title = shown ? `${shown.title || shown.url} – ghostpane` : "ghostpane";
+  const c = state.control || {};
+  const control = $("control");
+  control.className = c.request ? "asks" : "";
+  control.textContent = c.user ? (c.request ? `Agent asks: ${c.request}` : "The user has control") : "";
+  control.title = c.request || "";
+  if (!state.shown) $("empty").hidden = false;
+  layout();
+}
+
+function renderTimeline(actions) {
+  const list = $("timeline");
+  const atBottom = list.parentElement.scrollHeight - list.parentElement.scrollTop - list.parentElement.clientHeight < 40;
+  if (!actions.length) {
+    list.innerHTML = '<div class="meta">The agent\'s actions show up here</div>';
+    return;
+  }
+  list.replaceChildren(...actions.map((a) => {
+    const row = document.createElement("div");
+    row.className = "row";
+    const dot = document.createElement("div");
+    dot.className = "dot " + a.status;
+    const body = document.createElement("div");
+    const what = `${a.tool} ${a.detail}`.trim();
+    const title = document.createElement("div");
+    title.className = "title";
+    title.textContent = a.reason || what;
+    const meta = document.createElement("div");
+    meta.className = "meta";
+    const tab = a.tab && a.tab !== state.shown ? `tab ${a.tab} · ` : "";
+    meta.textContent = `${new Date(a.at).toLocaleTimeString([], { hour12: false })}  ${tab}${a.reason ? what : ""}`;
+    meta.title = what;
+    body.append(title, meta);
+    if (a.error) {
+      const err = document.createElement("div");
+      err.className = "err";
+      err.textContent = a.error;
+      body.append(err);
+    }
+    row.append(dot, body);
+    return row;
+  }));
+  if (atBottom) list.parentElement.scrollTop = list.parentElement.scrollHeight;
+}
+
+// The page keeps its CSS size; the stage scales it down to fit, never up.
+function layout() {
+  const vp = state.viewport;
+  const img = $("frame");
+  const w = vp ? vp[0] : img.naturalWidth, h = vp ? vp[1] : img.naturalHeight;
+  if (!w || !h) return;
+  const main = document.querySelector("main");
+  const k = Math.min(1, main.clientWidth / w, main.clientHeight / h);
+  const stage = $("stage");
+  stage.style.width = `${w * k}px`;
+  stage.style.height = `${h * k}px`;
+  const canvas = $("overlay");
+  const dpr = window.devicePixelRatio || 1;
+  canvas.width = Math.round(w * k * dpr);
+  canvas.height = Math.round(h * k * dpr);
+  canvas.dataset.scale = k * dpr;
+}
+window.addEventListener("resize", layout);
+
+// The agent's marks, like the native window: pointer, click ripples, target box.
+function drawMarks(now) {
+  const canvas = $("overlay");
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  const m = state.marks;
+  if (m) {
+    const s = Number(canvas.dataset.scale || 1);
+    ctx.setTransform(s, 0, 0, s, 0, 0);
+    const since = now - marksAt;
+    if (m.target) {
+      const [age, x, y, w, h] = m.target;
+      const t = (age + since) / 1000;
+      if (t < 2) {
+        const alpha = t < 1.4 ? 1 : 1 - (t - 1.4) / 0.6;
+        ctx.globalAlpha = 0.1 * alpha;
+        ctx.fillStyle = ACCENT;
+        roundRect(ctx, x - 3, y - 3, w + 6, h + 6, 6); ctx.fill();
+        ctx.globalAlpha = alpha;
+        ctx.strokeStyle = ACCENT; ctx.lineWidth = 2;
+        roundRect(ctx, x - 4, y - 4, w + 8, h + 8, 7); ctx.stroke();
+      }
+    }
+    for (const [age, x, y] of m.clicks) {
+      const t = (age + since) / 600;
+      if (t >= 1) continue;
+      const eased = 1 - Math.pow(1 - t, 3);
+      ctx.globalAlpha = 1 - t;
+      ctx.strokeStyle = ACCENT; ctx.lineWidth = 2.5;
+      ctx.beginPath(); ctx.arc(x, y, 6 + 20 * eased, 0, 2 * Math.PI); ctx.stroke();
+      ctx.fillStyle = ACCENT;
+      ctx.beginPath(); ctx.arc(x, y, 4, 0, 2 * Math.PI); ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+    if (m.pointer) pointer(ctx, m.pointer[0], m.pointer[1]);
+  }
+  requestAnimationFrame(drawMarks);
+}
+
+function roundRect(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.roundRect(x, y, w, h, r);
+}
+
+function pointer(ctx, x, y) {
+  const outline = [[0, 0], [0, 16], [4.3, 12.3], [7.4, 19.2], [10.2, 18], [7.2, 11.3], [11.5, 11.5]];
+  const path = (dx, dy) => {
+    ctx.beginPath();
+    outline.forEach(([px, py], i) => (i ? ctx.lineTo : ctx.moveTo).call(ctx, x + px + dx, y + py + dy));
+    ctx.closePath();
+  };
+  ctx.lineJoin = "round";
+  path(0.8, 1.2); ctx.strokeStyle = "rgba(0, 0, 0, 0.27)"; ctx.lineWidth = 3; ctx.stroke();
+  path(0, 0); ctx.fillStyle = ACCENT; ctx.fill();
+  ctx.strokeStyle = "#fff"; ctx.lineWidth = 1.4; ctx.stroke();
+}
+
+$("toggle").onclick = () => {
+  document.body.classList.toggle("no-timeline");
+  $("toggle").classList.toggle("on");
+  layout();
+};
+
+connect();
+requestAnimationFrame(drawMarks);
+</script>
+</body>
+</html>
