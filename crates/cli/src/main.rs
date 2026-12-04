@@ -237,8 +237,13 @@ impl McpApp {
             let answer = match self.host.handle(request) {
                 Handled::Reply(r) => r,
                 Handled::Window(Request::Show { tab }) => self.show(event_loop, tab),
+                Handled::Window(Request::Handoff { tab, message }) => {
+                    self.show(event_loop, tab).inspect(|_| self.host.runtime.hand_over(message))
+                }
                 Handled::Window(_) => {
+                    // Without the window the user can't act: control goes back to the agent.
                     self.window.hide();
+                    self.host.runtime.hand_back();
                     Ok(Value::Null)
                 }
                 Handled::Shutdown => {

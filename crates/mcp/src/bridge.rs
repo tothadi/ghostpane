@@ -42,8 +42,14 @@ pub enum Request {
         reason: Option<String>,
     },
     ActionEnd { id: u64, error: Option<String> },
+    /// Who has control: `{"agent": bool, "request": ...}`.
+    Control,
+    /// Control goes back to the agent (a handoff timed out).
+    HandBack,
     /// Handled by the window host, not by [`crate::Host`].
     Show { tab: Option<TabId> },
+    /// Shows the window with the agent's request and gives the user control (window host).
+    Handoff { tab: Option<TabId>, message: String },
     Hide,
     /// The MCP client went away.
     Shutdown,

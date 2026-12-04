@@ -2,7 +2,7 @@
 //! Quiet graphite surfaces; the logo's green marks only what is selected or running.
 
 use egui::{Align, Color32, CornerRadius, Frame, Label, Layout, Margin, RichText, ScrollArea, Sense, Stroke, Ui, vec2};
-use ghostpane_core::{Action, TabId};
+use ghostpane_core::{Action, Control, TabId};
 use std::time::{Instant, SystemTime};
 
 /// Height of the tab strip and width of the timeline, in points (CSS pixels).
@@ -23,12 +23,15 @@ pub struct Chrome<'a> {
     pub tabs: &'a [(TabId, String)],
     pub shown: Option<TabId>,
     pub timeline: &'a [Action],
+    pub control: &'a Control,
 }
 
 /// What the user asked for in the chrome.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UiAction {
     ShowTab(TabId),
+    /// The user gives control back to the agent.
+    HandBack,
 }
 
 pub fn style(ctx: &egui::Context) {
@@ -78,6 +81,25 @@ pub fn top_bar(ui: &mut Ui, chrome: &Chrome, timeline_open: &mut bool, actions: 
                 let text = RichText::new("Timeline").size(13.0).color(if *timeline_open { PRIMARY } else { SECONDARY });
                 if ui.selectable_label(*timeline_open, text).clicked() {
                     *timeline_open = !*timeline_open;
+                }
+                if let Control::User { request, .. } = chrome.control {
+                    ui.add_space(8.0);
+                    // The one primary action while the user drives: give control back.
+                    let button = egui::Button::new(RichText::new("Hand back to agent").size(13.0).color(Color32::BLACK))
+                        .fill(ACCENT)
+                        .corner_radius(CornerRadius::same(6));
+                    if ui.add(button).clicked() {
+                        actions.push(UiAction::HandBack);
+                    }
+                    ui.add_space(4.0);
+                    let (text, color) = match request {
+                        Some(r) => (format!("Agent asks: {}", short(r, 90)), PRIMARY),
+                        None => ("You have control".to_string(), SECONDARY),
+                    };
+                    let label = ui.add(Label::new(RichText::new(text).size(13.0).color(color)).truncate());
+                    if let Some(r) = request {
+                        label.on_hover_text(r.as_str());
+                    }
                 }
             });
         });

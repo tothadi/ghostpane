@@ -3,12 +3,12 @@
 ghostpane: an agent-first web browser in Rust, Chromium embedded via CEF, headless by default with a live view and
 user takeover on demand. **Read [README.md](README.md) first**: goals, architecture, roadmap.
 
-Status (2026-12-04): M1 done. `ghostpane mcp` serves the browser tools to agents over stdio on macOS arm64 and Linux
+Status (2026-12-04): M2 done. `ghostpane mcp` serves the browser tools to agents over stdio on macOS arm64 and Linux
 x86_64 (also without a display): sessions per profile, tabs, snapshots with references, human-like host input,
 network store, isolated-world eval; end-to-end run in `examples/sofascore/`. M0 benchmark and fingerprint results are
-in `bench/`; Windows is moved to M4. M2 (window UI) in progress: native `<select>` popups are drawn, the window comes
-to the front on `show` and carries the page title, an overlay shows the agent's pointer, clicks and target, and the
-chrome has a tab strip and the agent's timeline (MCP tools take an optional `reason`).
+in `bench/`; Windows is moved to M4. M2 (window UI): native `<select>` popups, an overlay with the agent's pointer,
+clicks and target, a tab strip, the agent's timeline (MCP tools take an optional `reason`), takeover and hand-back,
+and the `handoff` tool. Next: M3 (remote viewer, MCP over HTTP).
 
 ## Working with developers
 
@@ -119,6 +119,11 @@ chrome has a tab strip and the agent's timeline (MCP tools take an optional `rea
   arrive while its handler isn't installed (with `pump_app_events` that lost mouse presses and releases). The event
   loop must outlive `Engine::shutdown`, which still dispatches native events (without winit's delegate: abort).
 * egui-winit answers `RedrawRequested` with `repaint: true`; don't pass it to egui, or the window redraws forever.
+* Control (`Runtime::control`): the user's click, wheel or key on the page in the window takes over
+  (`user_takes_control`); the agent's queued input is cancelled (pressed buttons and keys are released) and core
+  refuses agent input and navigation (`USER_IN_CONTROL`) until `hand_back` (the button, closing the window, `hide`,
+  or a handoff timing out). The MCP action tools wait for control up to a minute (`agent_turn`); `handoff` hands
+  over with a message and waits. Mouse moves alone don't take over.
 * macOS ignores `activateIgnoringOtherApps` since macOS 14: on `show` the window calls `NSApp.activate()` and
   `orderFrontRegardless`, which brings it in front of the app the user works in.
 * Software OSR (`on_paint`, BGRA buffer) is used for now: frames don't depend on a window or GPU device. Page WebGL
