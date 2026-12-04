@@ -12,6 +12,7 @@ mod window;
 use ghostpane_core::{Event, OpId, OpOutput, Runtime, SessionId, TabId};
 use ghostpane_engine::Engine;
 use ghostpane_engine::browser::EngineEvent;
+use ghostpane_mcp::HttpOptions;
 use ghostpane_mcp::bridge::{self, Call, Request};
 use ghostpane_mcp::{Handled, Host};
 use serde_json::Value;
@@ -27,9 +28,13 @@ use winit::event_loop::ActiveEventLoop;
 use winit::window::WindowId;
 
 const USAGE: &str = "usage: ghostpane mcp [--show] [--profile NAME] [--profiles DIR] [--size WxH]
+       ghostpane serve [--listen ADDR] [--token-file PATH] [--show] [--profile NAME] [--profiles DIR] [--size WxH]
        ghostpane [--show] [--profile NAME] [--profiles DIR] [--size WxH] [URL]
 
 `ghostpane mcp` serves the browser tools over MCP on stdin/stdout (profile default: mcp).
+`ghostpane serve` serves them over HTTP at http://ADDR/mcp (default 127.0.0.1:7777) until Ctrl-C. Clients send
+`Authorization: Bearer TOKEN`; the token comes from --token-file or $GHOSTPANE_TOKEN and is required unless ADDR is
+a loopback address.
 Profiles live in DIR (default: $GHOSTPANE_PROFILES, else ./profiles).
 
 Commands on stdin, one per line (coordinates in CSS pixels, for the active tab):
@@ -51,8 +56,20 @@ fn main() -> ExitCode {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    /// Development commands on stdin.
+    Commands,
+    /// MCP on stdin/stdout.
+    Mcp,
+    /// MCP over HTTP.
+    Serve,
+}
+
 struct Options {
-    mcp: bool,
+    mode: Mode,
+    listen: std::net::SocketAddr,
+    token_file: Option<PathBuf>,
     profiles: Option<PathBuf>,
     url: String,
     show: bool,
@@ -63,7 +80,9 @@ struct Options {
 impl Options {
     fn parse() -> Result<Self, String> {
         let mut opts = Options {
-            mcp: false,
+            mode: Mode::Commands,
+            listen: ([127, 0, 0, 1], 7777).into(),
+            token_file: None,
             profiles: std::env::var_os("GHOSTPANE_PROFILES").map(PathBuf::from),
             url: "about:blank".into(),
             show: false,
@@ -71,13 +90,22 @@ impl Options {
             size: (1280, 800),
         };
         let mut it = std::env::args().skip(1).peekable();
-        if it.peek().is_some_and(|a| a == "mcp") {
+        match it.peek().map(String::as_str) {
+            Some("mcp") => opts.mode = Mode::Mcp,
+            Some("serve") => opts.mode = Mode::Serve,
+            _ => {}
+        }
+        if opts.mode != Mode::Commands {
             it.next();
-            opts.mcp = true;
         }
         while let Some(arg) = it.next() {
             match arg.as_str() {
                 "--show" => opts.show = true,
+                "--listen" => {
+                    let v = it.next().ok_or("--listen needs an address like 127.0.0.1:7777")?;
+                    opts.listen = v.parse().map_err(|_| format!("bad address {v}"))?;
+                }
+                "--token-file" => opts.token_file = Some(it.next().ok_or("--token-file needs a path")?.into()),
                 "--profile" => opts.profile = it.next().ok_or("--profile needs a name")?,
                 "--profiles" => opts.profiles = Some(it.next().ok_or("--profiles needs a directory")?.into()),
                 "--size" => {
@@ -94,7 +122,7 @@ impl Options {
             }
         }
         if opts.profile.is_empty() {
-            opts.profile = if opts.mcp { "mcp" } else { "spike" }.into();
+            opts.profile = if opts.mode == Mode::Commands { "spike" } else { "mcp" }.into();
         }
         Ok(opts)
     }
@@ -103,7 +131,7 @@ impl Options {
 fn run_browser(opts: Options) -> ExitCode {
     // MCP: stdout belongs to the protocol. Keep a copy for it and point stdout at stderr before CEF
     // starts, so nothing else (Chromium messages, subprocesses) can write into the protocol stream.
-    let protocol_out = if opts.mcp {
+    let protocol_out = if opts.mode == Mode::Mcp {
         match protocol_stdout() {
             Ok(out) => out,
             Err(e) => {
@@ -114,6 +142,21 @@ fn run_browser(opts: Options) -> ExitCode {
     } else {
         None
     };
+    // Check the HTTP token before starting CEF, so a bad setup fails at once.
+    let mut serve_token = None;
+    if opts.mode == Mode::Serve {
+        match read_token(opts.token_file.as_deref()) {
+            Ok(None) if !opts.listen.ip().is_loopback() => {
+                eprintln!("{} is not a loopback address: set a token (--token-file or $GHOSTPANE_TOKEN)", opts.listen);
+                return ExitCode::FAILURE;
+            }
+            Ok(token) => serve_token = token,
+            Err(e) => {
+                eprintln!("{e}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
     let cwd = std::env::current_dir().expect("no cwd");
     let profiles_dir = match &opts.profiles {
         Some(dir) => cwd.join(dir),
@@ -127,8 +170,13 @@ fn run_browser(opts: Options) -> ExitCode {
         }
     };
     let mut runtime = Runtime::new(engine.profiles_dir());
-    if opts.mcp {
-        return run_mcp(engine, runtime, opts, protocol_out);
+    match opts.mode {
+        Mode::Mcp => return run_mcp(engine, runtime, opts, Transport::Stdio(protocol_out)),
+        Mode::Serve => {
+            let http = HttpOptions { listen: opts.listen, token: serve_token.take(), extra: None };
+            return run_mcp(engine, runtime, opts, Transport::Http(http));
+        }
+        Mode::Commands => {}
     }
     let session = match runtime.open_session(&opts.profile) {
         Ok(session) => session,
@@ -179,10 +227,43 @@ fn protocol_stdout() -> std::io::Result<Option<std::fs::File>> {
     Ok(None)
 }
 
-fn run_mcp(engine: Engine, runtime: Runtime, opts: Options, out: Option<std::fs::File>) -> ExitCode {
+enum Transport {
+    /// stdin and this copy of stdout.
+    Stdio(Option<std::fs::File>),
+    Http(HttpOptions),
+}
+
+/// The HTTP token from `path` or `$GHOSTPANE_TOKEN` (trimmed; empty counts as none).
+fn read_token(path: Option<&std::path::Path>) -> Result<Option<String>, String> {
+    let token = match path {
+        Some(path) => {
+            Some(std::fs::read_to_string(path).map_err(|e| format!("cannot read token file {}: {e}", path.display()))?)
+        }
+        None => std::env::var("GHOSTPANE_TOKEN").ok(),
+    };
+    Ok(token.map(|t| t.trim().to_string()).filter(|t| !t.is_empty()))
+}
+
+fn run_mcp(engine: Engine, runtime: Runtime, opts: Options, transport: Transport) -> ExitCode {
     let (bridge, calls) = bridge::channel();
-    let _server = ghostpane_mcp::spawn_stdio_server(bridge, out);
-    eprintln!("ghostpane MCP server on stdio, profile {}", opts.profile);
+    match transport {
+        Transport::Stdio(out) => {
+            ghostpane_mcp::spawn_stdio_server(bridge, out);
+            eprintln!("ghostpane MCP server on stdio, profile {}", opts.profile);
+        }
+        Transport::Http(http) => {
+            let auth = if http.token.is_some() { "token required" } else { "no token" };
+            match ghostpane_mcp::spawn_http_server(bridge, http) {
+                Ok(addr) => eprintln!("ghostpane MCP server at http://{addr}/mcp ({auth}), profile {}", opts.profile),
+                Err(e) => {
+                    eprintln!("{e}");
+                    drop(runtime);
+                    engine.shutdown();
+                    return ExitCode::FAILURE;
+                }
+            }
+        }
+    }
     let app = McpApp {
         host: Host::new(runtime, &opts.profile, opts.size),
         calls,

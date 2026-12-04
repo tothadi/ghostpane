@@ -20,4 +20,5 @@ the open list under the first select, and the last line is
 
 MCP: with the same server running, `python3 bench/local/mcp_smoke.py` starts `ghostpane mcp` and calls every tool
 (open, snapshot, type, click, network list and get, eval, page fetch, screenshot, wait, tabs, close). It ends with
-`MCP smoke test passed`.
+`MCP smoke test passed`. With `--http` it starts `ghostpane serve` on a free port with a random token instead, checks
+that a request without the token gets 401, and runs the same calls over streamable HTTP.

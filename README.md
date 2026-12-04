@@ -162,9 +162,20 @@ you press "Hand back to agent" or close the window; reading tools keep working. 
 a step only you can do, such as a CAPTCHA or a login code: the window opens with its message, and the call returns
 when you hand back.
 
-Without `mcp`, ghostpane reads line commands from stdin, for development and scripts (`ghostpane --help`).
+For remote agents, `ghostpane serve` serves the same tools over streamable HTTP at `http://ADDR/mcp` (default
+`127.0.0.1:7777`) until Ctrl-C. Clients send `Authorization: Bearer TOKEN`, with the token from `--token-file` or
+`$GHOSTPANE_TOKEN`; it is required unless the address is a loopback address:
 
-Planned: attaching a window to a session from the command line, a one-shot `fetch` with extraction, MCP over HTTP.
+```sh
+GHOSTPANE_TOKEN=... ghostpane serve --listen 0.0.0.0:7777 --profiles /srv/ghostpane/profiles
+claude mcp add --transport http ghostpane http://server:7777/mcp --header "Authorization: Bearer ..."
+```
+
+Without `mcp` or `serve`, ghostpane reads line commands from stdin, for development and scripts
+(`ghostpane --help`).
+
+Planned: a remote viewer in any browser (with takeover, `handoff` without a display, notifications and recordings),
+`ghostpane view` to open it for a running instance, domain allow and deny lists, a one-shot `fetch` with extraction.
 
 ## Roadmap
 
@@ -173,7 +184,7 @@ Planned: attaching a window to a session from the command line, a one-shot `fetc
 | **M0** Spike and benchmark ✅ | Minimal Rust and CEF app on macOS: load a page, show it in a window, click and type, capture a JSON response. Benchmark against JavaScript-heavy and bot-protected sites (the six above, sofascore, Cloudflare and DataDome pages), hidden and shown, compared with stock Chrome; fingerprint checks; Linux (headless and with a window). Decides whether a custom CEF build is needed. |
 | **M1** Core and MCP (stdio) ✅ | Sessions, tabs, profiles, input, network store, snapshots with references, action results, in-page fetch. End-to-end example: sofascore player statistics as JSON. |
 | **M2** Window UI ✅ | Show and hide on running sessions, overlay, action timeline, takeover and hand-back. |
-| **M3** Remote viewer and MCP over HTTP | Live view for headless servers, recording and replay, handoff notifications. |
+| **M3** Remote viewer and MCP over HTTP | MCP over HTTP; live view in a browser for headless servers, with takeover and `handoff`; handoff notifications (webhook); recording and replay; domain allow and deny lists with approval for new domains, and a request log. |
 | **M4** Packaging and CI | Builds for all three platforms (Windows first tested here), signed macOS bundle, Linux server variant (rpath, `.desktop` file and icon), CEF update workflow, release binaries of the standard variant, tested instructions and patches for the codecs build. |
 
 ## Building
