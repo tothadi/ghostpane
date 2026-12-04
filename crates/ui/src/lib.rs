@@ -1,7 +1,7 @@
 //! Optional native window that presents the off-screen frames. Creating or dropping it never touches
 //! the browser session; it only uploads the latest BGRA frame into a texture and draws it.
 
-use crate::browser::PaintFrame;
+use ghostpane_engine::browser::PaintFrame;
 use std::sync::Arc;
 use winit::window::Window;
 
@@ -40,6 +40,12 @@ pub struct Gpu {
     layout: wgpu::BindGroupLayout,
     pipeline: Option<(wgpu::TextureFormat, wgpu::RenderPipeline)>,
     sampler: wgpu::Sampler,
+}
+
+impl Default for Gpu {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Gpu {

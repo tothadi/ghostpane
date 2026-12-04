@@ -51,6 +51,12 @@ pub struct Scheduler {
     rng: u64,
 }
 
+impl Default for Scheduler {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Scheduler {
     pub fn new() -> Self {
         let seed = std::time::SystemTime::now()

@@ -113,7 +113,7 @@ that window (`screencapture -l <window id>`), never the whole screen (the develo
 * Benchmark baseline is the installed Google Chrome; results go into `bench/README.md` as a table.
 * Never use anyone's personal browser profile; ghostpane profiles live under `profiles/` (gitignored).
 
-## Layout (planned; the spike lives in `crates/cli` until M1 splits it)
+## Layout (`engine`, `ui` and `cli` exist; the stdin controller in `cli` moves to `core` in M1; the rest is planned)
 
 ```
 crates/engine/     CEF integration: app, browser hosts, OSR, input, request/response handlers, devtools calls
