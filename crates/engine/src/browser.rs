@@ -85,6 +85,11 @@ pub struct Captured {
     /// The tab whose page made the request.
     pub tab: BrowserKey,
     pub kind: CaptureKind,
+    pub method: String,
+    /// What made the request: `fetch/xhr`, `main frame`, `prefetch`, ... (see [`resource_type_name`]).
+    pub resource_type: &'static str,
+    /// Body bytes CEF reports as received from the network (or cache), for comparison with `body`.
+    pub received: i64,
     pub url: String,
     pub status: i32,
     pub mime: String,
@@ -443,6 +448,12 @@ wrap_resource_request_handler! {
             response: Option<&mut Response>,
         ) -> Option<ResponseFilter> {
             let (request, response) = (request?, response?);
+            // HEAD responses have no body. Sites probe endpoints with HEAD before fetching them with GET
+            // (sofascore does it for every tab of a match page); storing those only adds empty copies.
+            let method = CefString::from(&request.method()).to_string();
+            if method.eq_ignore_ascii_case("HEAD") {
+                return None;
+            }
             let mime = CefString::from(&response.mime_type()).to_string();
             // JSON from any request, plus the page's own HTML document: many sites embed their data in it
             // (server-rendered state) instead of fetching it as JSON.
@@ -453,6 +464,8 @@ wrap_resource_request_handler! {
             }
             let state = Arc::new(Mutex::new(FilterState {
                 url: CefString::from(&request.url()).to_string(),
+                method,
+                resource_type: resource_type_name(request.resource_type()),
                 status: response.status(),
                 mime,
                 ..Default::default()
@@ -470,7 +483,7 @@ wrap_resource_request_handler! {
             _request: Option<&mut Request>,
             _response: Option<&mut Response>,
             status: UrlrequestStatus,
-            _received_content_length: i64,
+            received_content_length: i64,
         ) {
             let Some(state) = self.capture.lock().unwrap().take() else { return };
             let st = std::mem::take(&mut *state.lock().unwrap());
@@ -493,6 +506,9 @@ wrap_resource_request_handler! {
                 id,
                 tab: self.key,
                 kind,
+                method: st.method,
+                resource_type: st.resource_type,
+                received: received_content_length,
                 url: st.url,
                 status: st.status,
                 mime: st.mime,
@@ -508,9 +524,29 @@ fn is_json(mime: &str) -> bool {
     mime == "application/json" || mime.ends_with("+json") || mime == "text/json"
 }
 
+/// A short name for what made a request.
+pub fn resource_type_name(t: ResourceType) -> &'static str {
+    match t {
+        ResourceType::MAIN_FRAME => "main frame",
+        ResourceType::SUB_FRAME => "sub frame",
+        ResourceType::XHR => "fetch/xhr",
+        ResourceType::SUB_RESOURCE => "sub resource",
+        ResourceType::PREFETCH => "prefetch",
+        ResourceType::SCRIPT => "script",
+        ResourceType::WORKER | ResourceType::SHARED_WORKER => "worker",
+        ResourceType::SERVICE_WORKER => "service worker",
+        ResourceType::PING => "ping",
+        ResourceType::CSP_REPORT => "csp report",
+        ResourceType::NAVIGATION_PRELOAD_MAIN_FRAME | ResourceType::NAVIGATION_PRELOAD_SUB_FRAME => "navigation preload",
+        _ => "other",
+    }
+}
+
 #[derive(Default)]
 struct FilterState {
     url: String,
+    method: String,
+    resource_type: &'static str,
     status: i32,
     mime: String,
     /// Bytes read from CEF but not yet written back to it.

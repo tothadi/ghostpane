@@ -45,4 +45,5 @@ From the prompt to the answer took about 90 seconds, with no bot check. The answ
   network_get tab=1 id=125 transform="d => d.home.players.find(p => p.player.slug === 'dominik-szoboszlai')"
   ```
 
-- The store sometimes holds an empty copy of a response before the full one; listings mark those `(empty)`.
+- The store held empty copies of responses before the full ones: sofascore probes every endpoint with `HEAD` before
+  the `GET`. HEAD requests are no longer captured.
