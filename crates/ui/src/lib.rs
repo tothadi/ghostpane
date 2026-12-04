@@ -1,8 +1,12 @@
 //! Optional native window that presents the off-screen frames. Creating or dropping it never touches
 //! the browser session; it only uploads the latest BGRA frame into a texture and draws it.
 
+mod overlay;
+
+use ghostpane_core::AgentMarks;
 use ghostpane_engine::browser::PaintFrame;
 use std::sync::Arc;
+use std::time::Instant;
 use winit::window::Window;
 
 const SHADER: &str = r#"
@@ -162,6 +166,8 @@ pub struct View {
     config: wgpu::SurfaceConfiguration,
     page: Option<PageTexture>,
     uploaded_seq: u64,
+    egui: egui::Context,
+    egui_renderer: egui_wgpu::Renderer,
 }
 
 impl View {
@@ -174,12 +180,15 @@ impl View {
         // The page buffer is already sRGB-encoded BGRA: present it as Bgra8Unorm without conversion.
         let config = surface_config(size.width.max(1), size.height.max(1));
         surface.configure(&gpu.device, &config);
+        let egui_renderer = egui_wgpu::Renderer::new(&gpu.device, config.format, Default::default());
         Self {
             window,
             surface,
             config,
             page: None,
             uploaded_seq: 0,
+            egui: egui::Context::default(),
+            egui_renderer,
         }
     }
 
@@ -200,9 +209,11 @@ impl View {
         frame.seq != self.uploaded_seq
     }
 
-    pub fn render(&mut self, gpu: &mut Gpu, frame: &PaintFrame) {
+    /// Draws the page and, over it, the agent's marks. Returns true while the marks animate, so the
+    /// caller keeps redrawing.
+    pub fn render(&mut self, gpu: &mut Gpu, frame: &PaintFrame, marks: Option<&AgentMarks>) -> bool {
         if frame.width == 0 || frame.height == 0 {
-            return;
+            return false;
         }
         if self.needs_upload(frame) {
             self.upload(gpu, frame);
@@ -215,7 +226,7 @@ impl View {
             }
             _ => {
                 self.surface.configure(&gpu.device, &self.config);
-                return;
+                return false;
             }
         };
         let target = surface_texture
@@ -228,29 +239,73 @@ impl View {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("page"),
             });
+
+        let (shapes, animating) = marks.map_or_else(Default::default, |m| overlay::shapes(m, Instant::now()));
+        let (prims, mut textures, screen) = self.run_egui(shapes);
+        for (id, deltas) in &textures.set {
+            for delta in deltas {
+                self.egui_renderer.update_texture(&gpu.device, &gpu.queue, *id, delta);
+            }
+        }
+        let extra = self
+            .egui_renderer
+            .update_buffers(&gpu.device, &gpu.queue, &mut encoder, &prims, &screen);
         {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("page"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &target,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::WHITE),
-                        store: wgpu::StoreOp::Store,
-                    },
-                    depth_slice: None,
-                })],
-                ..Default::default()
-            });
+            let mut pass = encoder
+                .begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("page"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &target,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::WHITE),
+                            store: wgpu::StoreOp::Store,
+                        },
+                        depth_slice: None,
+                    })],
+                    ..Default::default()
+                })
+                .forget_lifetime();
             if let Some(page) = &self.page {
                 pass.set_pipeline(&pipeline);
                 pass.set_bind_group(0, &page.bind_group, &[]);
                 pass.draw(0..4, 0..1);
             }
+            self.egui_renderer.render(&mut pass, &prims, &screen);
         }
-        gpu.queue.submit(std::iter::once(encoder.finish()));
+        gpu.queue.submit(extra.into_iter().chain(std::iter::once(encoder.finish())));
+        for id in &textures.free {
+            self.egui_renderer.free_texture(id);
+        }
+        // Applied above; egui asserts that no delta is dropped unhandled.
+        textures.clear();
         self.window.pre_present_notify();
         gpu.queue.present(surface_texture);
+        animating
+    }
+
+    /// Runs one egui pass that paints `shapes` over the whole window (points = CSS pixels).
+    fn run_egui(
+        &mut self,
+        shapes: Vec<egui::Shape>,
+    ) -> (Vec<egui::ClippedPrimitive>, egui::TexturesDelta, egui_wgpu::ScreenDescriptor) {
+        let ppp = self.window.scale_factor() as f32;
+        let size = egui::vec2(self.config.width as f32 / ppp, self.config.height as f32 / ppp);
+        let mut input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            ..Default::default()
+        };
+        input.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(ppp);
+        let output = self.egui.run_pass(input, |ctx| {
+            ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("agent marks")))
+                .extend(shapes.clone());
+        });
+        let prims = self.egui.tessellate(output.shapes, output.pixels_per_point);
+        let screen = egui_wgpu::ScreenDescriptor {
+            size_in_pixels: [self.config.width, self.config.height],
+            pixels_per_point: output.pixels_per_point,
+        };
+        (prims, output.textures_delta, screen)
     }
 
     fn upload(&mut self, gpu: &Gpu, frame: &PaintFrame) {

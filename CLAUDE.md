@@ -7,7 +7,7 @@ Status (2026-12-04): M1 done. `ghostpane mcp` serves the browser tools to agents
 x86_64 (also without a display): sessions per profile, tabs, snapshots with references, human-like host input,
 network store, isolated-world eval; end-to-end run in `examples/sofascore/`. M0 benchmark and fingerprint results are
 in `bench/`; Windows is moved to M4. M2 (window UI) in progress: native `<select>` popups are drawn, the window comes
-to the front on `show` and carries the page title.
+to the front on `show` and carries the page title, and an overlay shows the agent's pointer, clicks and target.
 
 ## Working with developers
 
@@ -103,6 +103,10 @@ to the front on `show` and carries the page title.
   `on_popup_size`). The engine draws them into the tab's frame, so the window and screenshots show them. A popup
   that sticks out of the view is moved inside it, like cefclient does; mouse events over it are shifted back to where
   Chromium placed it (`PageState::to_widget`, applied in `Step::send`). Send all mouse input through `Step::send`.
+* The overlay (`crates/ui/src/overlay.rs`) is drawn with egui into the window only, never into the page or the
+  screenshots. Its data is `AgentMarks` per tab in core: the runtime records the agent's scheduled mouse steps and
+  the target box of reference clicks; the user's own input is not marked. egui asserts that every
+  `TexturesDelta` is applied: clear it after uploading, or the process panics.
 * macOS ignores `activateIgnoringOtherApps` since macOS 14: on `show` the window calls `NSApp.activate()` and
   `orderFrontRegardless`, which brings it in front of the app the user works in.
 * Software OSR (`on_paint`, BGRA buffer) is used for now: frames don't depend on a window or GPU device. Page WebGL
