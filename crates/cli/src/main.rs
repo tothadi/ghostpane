@@ -15,6 +15,9 @@ use ghostpane_engine::Engine;
 use ghostpane_engine::browser::EngineEvent;
 use ghostpane_mcp::HttpOptions;
 use ghostpane_viewer as viewer;
+use ghostpane_engine::policy::{Policy, PolicyOptions};
+use std::io::Write as _;
+use std::sync::Arc;
 use ghostpane_mcp::bridge::{self, Call, Request};
 use ghostpane_mcp::{Handled, Host};
 use serde_json::Value;
@@ -33,7 +36,8 @@ const USAGE: &str = "usage: ghostpane mcp [--show] [--profile NAME] [--profiles 
        ghostpane serve [--listen ADDR] [--token-file PATH] [--show] [--profile NAME] [--profiles DIR] [--size WxH]
        ghostpane view [--profiles DIR]
        (serve, mcp --viewer: [--public-url URL] [--notify-webhook URL [--notify-template JSON]])
-       (serve, mcp: [--record DIR])
+       (serve, mcp: [--record DIR] [--allow DOMAIN]... [--deny DOMAIN]... [--approve-new]
+                     [--domain-rules FILE] [--request-log FILE])
        ghostpane [--show] [--profile NAME] [--profiles DIR] [--size WxH] [URL]
 
 `ghostpane mcp` serves the browser tools over MCP on stdin/stdout (profile default: mcp).
@@ -47,6 +51,10 @@ On `handoff`, GhostPane POSTs JSON to --notify-webhook (event, message, url, tab
 address as the user's devices reach it) or the listen address.
 --record DIR records the agent's steps, the pages (frames when they change) and the responses into a new directory
 under DIR; the viewer replays them at /recordings.
+Domain rules: --deny blocks a domain and its subdomains; with --allow only allowed domains load; --approve-new asks
+the user (window or viewer, and the webhook as `approval`) about any other domain, and requests wait up to 2 minutes
+for the answer. --domain-rules FILE keeps the lists (JSON with allow and deny arrays) and gets the Always answers.
+--request-log FILE logs every request as a JSON line (with --record, by default into the recording).
 Profiles live in DIR (default: $GHOSTPANE_PROFILES, else ./profiles).
 
 Commands on stdin, one per line (coordinates in CSS pixels, for the active tab):
@@ -90,6 +98,11 @@ struct Options {
     notify_webhook: Option<String>,
     notify_template: Option<String>,
     record: Option<PathBuf>,
+    allow: Vec<String>,
+    deny: Vec<String>,
+    approve_new: bool,
+    domain_rules: Option<PathBuf>,
+    request_log: Option<PathBuf>,
     profiles: Option<PathBuf>,
     url: String,
     show: bool,
@@ -108,6 +121,11 @@ impl Options {
             notify_webhook: None,
             notify_template: None,
             record: None,
+            allow: Vec::new(),
+            deny: Vec::new(),
+            approve_new: false,
+            domain_rules: None,
+            request_log: None,
             profiles: std::env::var_os("GHOSTPANE_PROFILES").map(PathBuf::from),
             url: "about:blank".into(),
             show: false,
@@ -133,6 +151,11 @@ impl Options {
                 }
                 "--token-file" => opts.token_file = Some(it.next().ok_or("--token-file needs a path")?.into()),
                 "--record" => opts.record = Some(it.next().ok_or("--record needs a directory")?.into()),
+                "--allow" => opts.allow.push(it.next().ok_or("--allow needs a domain")?),
+                "--deny" => opts.deny.push(it.next().ok_or("--deny needs a domain")?),
+                "--approve-new" => opts.approve_new = true,
+                "--domain-rules" => opts.domain_rules = Some(it.next().ok_or("--domain-rules needs a file")?.into()),
+                "--request-log" => opts.request_log = Some(it.next().ok_or("--request-log needs a file")?.into()),
                 "--public-url" => opts.public_url = Some(it.next().ok_or("--public-url needs a URL")?),
                 "--notify-webhook" => opts.notify_webhook = Some(it.next().ok_or("--notify-webhook needs a URL")?),
                 "--notify-template" => {
@@ -346,9 +369,49 @@ fn read_token(path: Option<&std::path::Path>) -> Result<Option<String>, String> 
     Ok(token.map(|t| t.trim().to_string()).filter(|t| !t.is_empty()))
 }
 
+/// Appends lines to `path` from a thread of its own.
+fn spawn_line_writer(path: &std::path::Path) -> std::io::Result<std::sync::mpsc::Sender<String>> {
+    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        for line in rx {
+            let written = writeln!(file, "{line}").and_then(|_| file.flush());
+            if let Err(e) = written {
+                eprintln!("request log: {e}");
+                break;
+            }
+        }
+    });
+    Ok(tx)
+}
+
+/// Domain rules and the request log from the options, if any is asked for.
+fn build_policy(opts: &Options, recording: Option<&std::path::Path>) -> Result<Option<Policy>, String> {
+    let log_path = opts.request_log.clone().or_else(|| recording.map(|d| d.join("requests.jsonl")));
+    let restricts = !opts.allow.is_empty() || !opts.deny.is_empty() || opts.approve_new || opts.domain_rules.is_some();
+    if !restricts && log_path.is_none() {
+        return Ok(None);
+    }
+    let log = match &log_path {
+        Some(path) => Some(spawn_line_writer(path).map_err(|e| format!("cannot write {}: {e}", path.display()))?),
+        None => None,
+    };
+    let options = PolicyOptions {
+        allow: opts.allow.clone(),
+        deny: opts.deny.clone(),
+        approve_new: opts.approve_new,
+        file: opts.domain_rules.clone(),
+    };
+    let policy = Policy::new(options, log)?;
+    if let Some(path) = &log_path {
+        eprintln!("request log: {}", path.display());
+    }
+    Ok(Some(policy))
+}
+
 fn run_mcp(
     engine: Engine,
-    runtime: Runtime,
+    mut runtime: Runtime,
     opts: Options,
     transport: Transport,
     token: Option<String>,
@@ -372,6 +435,16 @@ fn run_mcp(
         },
         None => None,
     };
+    match build_policy(&opts, recorder.as_ref().map(|r| r.dir())) {
+        Ok(Some(policy)) => runtime.set_policy(Arc::new(policy)),
+        Ok(None) => {}
+        Err(e) => {
+            eprintln!("{e}");
+            drop(runtime);
+            engine.shutdown();
+            return ExitCode::FAILURE;
+        }
+    }
     let auth = if token.is_some() { "token required" } else { "no token" };
     let mut serving = None;
     let mut viewer_link = None;
@@ -421,6 +494,7 @@ fn run_mcp(
         has_viewer: viewer_link.is_some(),
         notifier,
         recorder,
+        asked: std::collections::HashSet::new(),
         shown_tab: None,
         show_requested: opts.show,
         size: opts.size,
@@ -446,6 +520,8 @@ struct McpApp {
     notifier: Option<notify::Notifier>,
     /// `--record`: the agent's steps, frames and responses on disk.
     recorder: Option<viewer::Recorder>,
+    /// Domains the user was already notified about.
+    asked: std::collections::HashSet<String>,
     /// The tab the window shows.
     shown_tab: Option<TabId>,
     /// `--show`: open the window with the first tab.
@@ -467,6 +543,7 @@ impl McpApp {
         }
         self.viewer.publish(&self.host.runtime, self.shown_tab);
         self.apply_viewer_events();
+        self.ask_about_domains(event_loop);
         if let Some(recorder) = self.recorder.as_mut() {
             recorder.record(&self.host.runtime);
         }
@@ -519,10 +596,30 @@ impl McpApp {
             self.viewer.select(tab);
         }
         if let Some(notifier) = &self.notifier {
-            notifier.handoff(&message, tab);
+            notifier.send("handoff", &message, tab);
         }
         self.host.runtime.hand_over(message);
         Ok(Value::Null)
+    }
+
+    /// Domains waiting for approval: expire old ones, and for new ones notify the user and show the
+    /// window (with a display), where they can answer.
+    fn ask_about_domains(&mut self, event_loop: Option<&ActiveEventLoop>) {
+        self.host.runtime.expire_questions();
+        let Some(policy) = self.host.runtime.policy() else { return };
+        let questions = policy.questions();
+        self.asked.retain(|h| questions.iter().any(|q| &q.host == h));
+        for q in questions {
+            if !self.asked.insert(q.host.clone()) {
+                continue;
+            }
+            if let Some(notifier) = &self.notifier {
+                notifier.send("approval", &format!("Allow requests to {}? ({})", q.host, q.url), q.tab);
+            }
+            if event_loop.is_some() && !self.window.is_shown() {
+                let _ = self.show(event_loop, q.tab.or(self.shown_tab));
+            }
+        }
     }
 
     /// The user's input in the remote viewer, through the same host-event path as the window's.
@@ -558,6 +655,7 @@ impl McpApp {
                     let _ = rt.send_keys_now(tab, text.chars().flat_map(input::char_key_events).collect());
                 }
                 E::HandBack => rt.hand_back(),
+                E::Approve { host, allow, always } => rt.answer_domain(&host, allow, always),
             }
         }
     }

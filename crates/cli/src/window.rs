@@ -24,6 +24,7 @@ pub struct WindowHost {
     marks_seq: u64,
     timeline_seq: u64,
     tab_count: usize,
+    policy_seq: u64,
     animating: bool,
     /// The page size the tab was last fitted to (CSS pixels).
     fitted: Option<(u32, u32)>,
@@ -61,6 +62,10 @@ impl WindowHost {
         platform::bring_to_front(&window);
         window.request_redraw();
         Ok(())
+    }
+
+    pub fn is_shown(&self) -> bool {
+        self.view.is_some()
     }
 
     /// Closes the window; the session keeps running off-screen.
@@ -109,6 +114,7 @@ impl WindowHost {
                 }
                 UiAction::ShowTab(_) => {}
                 UiAction::HandBack => runtime.hand_back(),
+                UiAction::Approve { host, allow, always } => runtime.answer_domain(&host, allow, always),
             }
         }
         // The timeline was opened or closed: the page area changed.
@@ -120,7 +126,11 @@ impl WindowHost {
             self.title = title;
         }
         let tab_count = runtime.tabs().count();
-        let mut redraw = self.animating || runtime.timeline_seq() != self.timeline_seq || tab_count != self.tab_count;
+        let policy_seq = runtime.policy().map_or(0, |p| p.seq());
+        let mut redraw = self.animating
+            || runtime.timeline_seq() != self.timeline_seq
+            || tab_count != self.tab_count
+            || policy_seq != self.policy_seq;
         if let Some(t) = tab.and_then(|t| runtime.tab(t).ok()) {
             redraw |= t.marks().seq != self.marks_seq || view.needs_upload(&t.page().frame.borrow());
         }
@@ -140,10 +150,17 @@ impl WindowHost {
             })
             .collect();
         let frame = shown.map(|t| t.page().frame.borrow());
+        let questions = runtime.policy().map(|p| p.questions()).unwrap_or_default();
         let model = Model {
             frame: frame.as_deref(),
             marks: shown.map(|t| t.marks()),
-            chrome: Chrome { tabs: &tabs, shown: tab, timeline: runtime.timeline(), control: runtime.control() },
+            chrome: Chrome {
+                tabs: &tabs,
+                shown: tab,
+                timeline: runtime.timeline(),
+                control: runtime.control(),
+                questions: &questions,
+            },
         };
         let rendered = view.render(gpu, &model);
 
@@ -152,6 +169,7 @@ impl WindowHost {
         self.marks_seq = shown.map_or(0, |t| t.marks().seq);
         self.timeline_seq = runtime.timeline_seq();
         self.tab_count = tabs.len();
+        self.policy_seq = runtime.policy().map_or(0, |p| p.seq());
     }
 
     /// Handles a window event for `tab`. Returns true when the user closed the window.

@@ -9,6 +9,7 @@ mod ops;
 mod snapshot;
 
 pub use ghostpane_engine::browser::PaintFrame;
+pub use ghostpane_engine::policy::{self, Question, Verdict};
 pub use ops::{OpId, OpOutput};
 
 
@@ -22,6 +23,7 @@ use ghostpane_engine::cef::{
 use ghostpane_engine::devtools;
 use ghostpane_engine::display::Display;
 use ghostpane_engine::input::{Scheduler, Step};
+use ghostpane_engine::policy::Policy;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -176,6 +178,8 @@ pub struct Runtime {
     /// Changes with every change of the timeline or of `control`.
     timeline_seq: u64,
     control: Control,
+    /// Domain rules and the request log (`None`: no checks, no log).
+    policy: Option<Arc<Policy>>,
 }
 
 impl Runtime {
@@ -199,11 +203,22 @@ impl Runtime {
             next_action: 1,
             timeline_seq: 0,
             control: Control::Agent,
+            policy: None,
         }
     }
 
     pub fn display(&self) -> Display {
         self.display
+    }
+
+    /// Domain rules and the request log for sessions opened from now on: set it before the first
+    /// session.
+    pub fn set_policy(&mut self, policy: Arc<Policy>) {
+        self.policy = Some(policy);
+    }
+
+    pub fn policy(&self) -> Option<&Arc<Policy>> {
+        self.policy.as_ref()
     }
 
     // --- control -----------------------------------------------------------------------------
@@ -242,6 +257,22 @@ impl Runtime {
         }
         self.control = Control::User { since: Instant::now(), request };
         self.timeline_seq += 1;
+    }
+
+    /// The user's answer about a domain (from the window or the viewer); noted in the timeline.
+    pub fn answer_domain(&mut self, host: &str, allow: bool, always: bool) {
+        let Some(policy) = self.policy.clone() else { return };
+        policy.decide(host, allow, always);
+        let what = format!("{} {host}{}", if allow { "allowed" } else { "denied" }, if always { " (always)" } else { "" });
+        self.log_user(&what);
+    }
+
+    /// Denies domains that waited too long for an answer; noted in the timeline. Call every round.
+    pub fn expire_questions(&mut self) {
+        let Some(policy) = self.policy.clone() else { return };
+        for host in policy.expire() {
+            self.log_user(&format!("didn't answer about {host}: denied"));
+        }
     }
 
     fn log_user(&mut self, what: &str) {
@@ -327,7 +358,7 @@ impl Runtime {
         let dir = self.profiles_dir.join(profile);
         std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
         let ready = Arc::new(AtomicBool::new(false));
-        let context = browser::create_request_context(&dir, ready.clone())
+        let context = browser::create_request_context(&dir, ready.clone(), self.policy.clone())
             .ok_or_else(|| format!("cannot create request context for profile {profile}"))?;
         let id = self.next_session;
         self.next_session += 1;
@@ -396,7 +427,13 @@ impl Runtime {
         if !s.is_ready() {
             return Err(NOT_READY.into());
         }
-        let sinks = BrowserSinks { key: id, page: page.clone(), net: s.net.clone(), events: self.events_tx.clone() };
+        let sinks = BrowserSinks {
+            key: id,
+            page: page.clone(),
+            net: s.net.clone(),
+            events: self.events_tx.clone(),
+            policy: self.policy.clone(),
+        };
         let browser = browser::create_browser(url, self.display, sinks, Some(&mut s.context))
             .ok_or("cannot create browser")?;
         self.next_tab += 1;

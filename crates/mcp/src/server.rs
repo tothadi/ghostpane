@@ -285,7 +285,9 @@ impl Ghostpane {
         tokio::time::sleep(Duration::from_millis(400)).await;
         loop {
             let s = self.status(tab, started).await?;
-            if s["load_settled"] == true || Instant::now() > deadline {
+            // A load waiting for the user's approval of a domain won't settle by itself.
+            let asking = s["asking"].as_array().is_some_and(|a| !a.is_empty());
+            if s["load_settled"] == true || asking || Instant::now() > deadline {
                 return Ok(s);
             }
             tokio::time::sleep(POLL).await;
@@ -299,6 +301,17 @@ impl Ghostpane {
             Err(e) => return error(e),
         };
         let mut out = format!("tab {tab}\nurl: {}\n", s["url"].as_str().unwrap_or(""));
+        for r in s["refused"].as_array().into_iter().flatten() {
+            let why = if r["verdict"] == "blocked" { "blocked by the domain rules" } else { "denied by the user" };
+            out.push_str(&format!("{why}: {} ({} requests)\n", r["host"].as_str().unwrap_or(""), r["requests"]));
+        }
+        let asking: Vec<&str> = s["asking"].as_array().into_iter().flatten().filter_map(|h| h.as_str()).collect();
+        if !asking.is_empty() {
+            out.push_str(&format!(
+                "waiting for the user to allow: {} (the page loads once they decide; GhostPane asks them in its window or viewer)\n",
+                asking.join(", ")
+            ));
+        }
         out.push_str(&page_data(s["url"].as_str().unwrap_or(""), &format!("title: {}", s["title"].as_str().unwrap_or(""))));
         out.push('\n');
         let list = self

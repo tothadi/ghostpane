@@ -2,7 +2,7 @@
 //! Quiet graphite surfaces; the logo's green marks only what is selected or running.
 
 use egui::{Align, Color32, CornerRadius, Frame, Label, Layout, Margin, RichText, ScrollArea, Sense, Stroke, Ui, vec2};
-use ghostpane_core::{Action, Control, TabId};
+use ghostpane_core::{Action, Control, Question, TabId};
 use std::time::{Instant, SystemTime};
 
 /// Height of the tab strip and width of the timeline, in points (CSS pixels).
@@ -24,14 +24,18 @@ pub struct Chrome<'a> {
     pub shown: Option<TabId>,
     pub timeline: &'a [Action],
     pub control: &'a Control,
+    /// Domains waiting for the user's approval, oldest first.
+    pub questions: &'a [Question],
 }
 
 /// What the user asked for in the chrome.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UiAction {
     ShowTab(TabId),
     /// The user gives control back to the agent.
     HandBack,
+    /// The user's answer about a domain: allow or deny, for this run or always.
+    Approve { host: String, allow: bool, always: bool },
 }
 
 pub fn style(ctx: &egui::Context) {
@@ -82,7 +86,31 @@ pub fn top_bar(ui: &mut Ui, chrome: &Chrome, timeline_open: &mut bool, actions: 
                 if ui.selectable_label(*timeline_open, text).clicked() {
                     *timeline_open = !*timeline_open;
                 }
-                if let Control::User { request, .. } = chrome.control {
+                if let Some(q) = chrome.questions.first() {
+                    // Answers first: a page waits for them. The rightmost is the safe default.
+                    ui.add_space(8.0);
+                    for (label, allow, always) in [("Deny", false, false), ("Always", true, true), ("Allow", true, false)] {
+                        let text = RichText::new(label).size(13.0);
+                        let button = if label == "Allow" {
+                            egui::Button::new(text.color(Color32::BLACK)).fill(ACCENT)
+                        } else {
+                            egui::Button::new(text.color(PRIMARY)).fill(RAISED)
+                        };
+                        if ui.add(button.corner_radius(CornerRadius::same(6))).clicked() {
+                            actions.push(UiAction::Approve { host: q.host.clone(), allow, always });
+                        }
+                    }
+                    ui.add_space(4.0);
+                    let more = match chrome.questions.len() {
+                        1 => String::new(),
+                        n => format!(" (+{} more)", n - 1),
+                    };
+                    let label = ui.add(
+                        Label::new(RichText::new(format!("Allow requests to {}?{more}", q.host)).size(13.0).color(PRIMARY))
+                            .truncate(),
+                    );
+                    label.on_hover_text(&q.url);
+                } else if let Control::User { request, .. } = chrome.control {
                     ui.add_space(8.0);
                     // The one primary action while the user drives: give control back.
                     let button = egui::Button::new(RichText::new("Hand back to agent").size(13.0).color(Color32::BLACK))
