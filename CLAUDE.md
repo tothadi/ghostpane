@@ -155,9 +155,12 @@ Next: M4 (packaging and CI).
   still runs on the real GPU (ANGLE Metal on the Mac). OSR's default background is transparent (alpha 0), so
   `BrowserSettings.background_color` is set to opaque white like Chrome; PNG viewers hide this bug, the window doesn't.
 * Linux (verified 2026-12-04 on CachyOS x86_64, NVIDIA A4000): without `DISPLAY`/`WAYLAND_DISPLAY` CEF fails to
-  start ("Missing X server"), and so does winit's event loop. GhostPane then switches to `ozone-platform=headless` and
-  ANGLE on Vulkan (`use-angle=vulkan`, `enable-features=Vulkan`): WebGL reports the real GPU, or CEF's bundled
-  SwiftShader without one (a strong bot signal on GPU-less servers). No Xvfb needed; `show` answers `err show: no
+  start ("Missing X server"), and so does winit's event loop. GhostPane then switches to `ozone-platform=headless`. With a GPU
+  (a `/dev/dri/renderD*` node) ANGLE runs on Vulkan (`use-angle=vulkan`, `enable-features=Vulkan`) and WebGL reports
+  the real GPU; without one (servers, CI) on SwiftShader (`use-angle=swiftshader`; WebGL reports SwiftShader, a strong
+  bot signal). ANGLE-on-Vulkan without a GPU made the GPU process fail to start in a loop (missing `VK_KHR_surface`
+  in SwiftShader's Vulkan), which starved the browser and lost DevTools results. `--enable-unsafe-swiftshader` stays
+  off: Chromium may later drop WebGL on SwiftShader without it. No Xvfb needed; `show` answers `err show: no
   display`. With a display (KDE Wayland) the window works. The window's `app_id` / `WM_CLASS` is `ghostpane`
   and X11 gets the icon from the window. Packaging gaps for M4: the binary needs `rpath $ORIGIN` to find `libcef.so`
   next to it (tested with `LD_LIBRARY_PATH`), and Wayland shows the icon only from an installed `ghostpane.desktop`
@@ -198,7 +201,8 @@ The binary only runs from the bundle (it loads the framework relative to itself)
 `click-ref eN`, `type-ref eN TEXT`, `eval EXPR` in an isolated world); results and events go to
 stdout as `ok …`, `err …`, `event …` lines (load events carry `tab=N`, captures `id=N` in the session's store).
 `GHOSTPANE_CEF_LOG=1`
-enables Chromium logging to stderr. Verify page rendering with `shot PATH`; to check the window itself, capture only
+enables Chromium logging to stderr, `GHOSTPANE_DEBUG=1` traces DevTools calls (sent, answered, expired). The
+`bench/local` scripts write GhostPane's stderr into `$GHOSTPANE_TEST_LOGS` when set; CI uploads them when a job fails. Verify page rendering with `shot PATH`; to check the window itself, capture only
 that window (`screencapture -l <window id>`), never the whole screen (the developer's other apps are on it).
 
 ## Testing

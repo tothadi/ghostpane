@@ -28,13 +28,22 @@ PAGE = "http://127.0.0.1:8765/"
 # Its own profiles root: one GhostPane process per root, and an MCP server of an agent session may
 # be running on the repo's profiles/.
 PROFILES = tempfile.mkdtemp(prefix="ghostpane-mcp-smoke-")
+# $GHOSTPANE_TEST_LOGS: keep GhostPane's stderr (with GHOSTPANE_CEF_LOG=1 also Chromium's log) there.
+LOGS = __import__("os").environ.get("GHOSTPANE_TEST_LOGS")
+
+
+def log_file(name):
+    if not LOGS:
+        return subprocess.DEVNULL
+    __import__("os").makedirs(LOGS, exist_ok=True)
+    return open(__import__("os").path.join(LOGS, name), "w", buffering=1)
 
 
 class Stdio:
     def __init__(self):
         self.proc = subprocess.Popen(
             [BINARY, "mcp", "--profile", "mcp-smoke", "--profiles", PROFILES],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log_file("mcp-smoke-stdio.log"), text=True,
         )
 
     def send(self, message):
@@ -70,13 +79,16 @@ class Http:
             [BINARY, "serve", "--listen", "127.0.0.1:0", "--profile", "mcp-smoke", "--profiles", PROFILES],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, env=env,
         )
+        log = log_file("mcp-smoke-http.log")
+        write = log.write if log is not subprocess.DEVNULL else (lambda line: None)
         for line in self.proc.stderr:
+            write(line)
             if "MCP server at " in line:
                 self.url = line.split("MCP server at ")[1].split()[0]
                 break
         else:
             raise SystemExit("ghostpane serve didn't start")
-        threading.Thread(target=lambda: [None for _ in self.proc.stderr], daemon=True).start()
+        threading.Thread(target=lambda: [write(l) for l in self.proc.stderr], daemon=True).start()
         self.session = None
 
     def post(self, message, token=True):
