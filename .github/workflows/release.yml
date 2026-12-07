@@ -221,7 +221,7 @@ jobs:
           - Linux with Homebrew: \`brew install tothadi/tap/ghostpane\`
           - Other Linux: the tarball runs from its directory; see the README for Chromium's sandbox helper.
 
-          Then register the MCP server with your agent, e.g. \`claude mcp add ghostpane -- ghostpane mcp --profiles ~/.ghostpane/profiles\`.
+          Then start the background service and register it with your agent, e.g. Claude Code: \`ghostpane service install\`, then \`claude mcp add ghostpane -- ghostpane mcp --shared\`.
           EOF
           if [ "$(gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null)" = true ]; then
             gh release delete "$tag" --yes

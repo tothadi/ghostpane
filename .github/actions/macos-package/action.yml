@@ -82,3 +82,9 @@ runs:
         python3 bench/local/mcp_smoke.py --http "$B"
         python3 bench/local/viewer_handoff.py "$B"
         python3 bench/local/domain_rules.py "$B"
+
+    - name: Service (launchd agent)
+      shell: bash
+      env:
+        GHOSTPANE_HOME: ${{ runner.temp }}/ghostpane-home
+      run: bench/local/service_check.sh "$(which ghostpane)"

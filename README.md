@@ -142,24 +142,41 @@ comes in two variants:
 
 ## Usage
 
-Install a release (see [Releases](#releases-m4)) or build from source (see [Building](#building)), then register
-the MCP server with your agent, e.g. Claude Code:
+Install a release (see [Releases](#releases-m4)) or build from source (see [Building](#building)), start the
+background service and register it with your agent, e.g. Claude Code:
 
 ```sh
-claude mcp add ghostpane -- ghostpane mcp --profiles ~/.ghostpane/profiles
-# a build from source, for this project only:
+ghostpane service install
+claude mcp add ghostpane -- ghostpane mcp --shared
+# a build from source, its own browser for this project only:
 claude mcp add --scope local ghostpane -- \
   "$PWD/target/bundle/GhostPane.app/Contents/MacOS/ghostpane" mcp --profiles "$PWD/profiles"
 ```
+
+`ghostpane service install` runs `ghostpane serve` as your user in the background: a launchd agent on macOS, a
+systemd user unit on Linux, started at login and restarted when it fails. Every agent (Claude Code sessions, other
+MCP clients) then shares one browser with its logins: `ghostpane mcp --shared` connects an agent's stdio to the
+service, without starting a browser of its own, and each agent still has its own tabs. The service listens on
+`127.0.0.1:7777` (`--listen ADDR`; other `serve` options such as `--approve-new` are passed on) with a token in its
+data directory: `~/Library/Application Support/GhostPane` on macOS, `~/.local/share/ghostpane` on Linux (or
+`$GHOSTPANE_HOME`), next to the profiles. `ghostpane service status` shows whether it runs, `ghostpane view` opens
+its viewer, `ghostpane service uninstall` removes it and keeps the data. When a package upgrade replaces the binary,
+the service restarts on the new one; agents connected through `mcp --shared` get a new session (their open tabs are
+gone). Without the service, `mcp --shared` runs a browser of its own on the service's profiles. On a Linux server
+without a desktop, `loginctl enable-linger` keeps the service running without a login session.
 
 `ghostpane mcp [--show] [--profile NAME] [--profiles DIR]` serves the tools over stdio: `open`, `goto`, `snapshot`,
 `click`, `type`, `press`, `scroll`, `wait_for`, `network_list`, `network_get`, `page_fetch`, `eval`, `screenshot`,
 `tabs`, `close`, `show`, `hide`, `handoff`. Profiles (cookies, storage) persist in the profiles directory; one GhostPane process
 per directory.
 
-Tabs belong to the agent (MCP client or HTTP session) that opened them: they close when it disconnects, and after 15
-minutes without use (`--tab-idle-timeout MIN`, 0 for never), so a forgotten tab doesn't hold memory. Nothing times out
-while the user has control or a domain waits for approval.
+Tabs belong to the agent (MCP client or HTTP session) that opened them: `tabs` lists only the agent's own, another
+agent's tab can't be used, and `network_list` and `network_get` show only the responses of its own tabs. Tabs close
+when their agent disconnects, and after 15 minutes without use (`--tab-idle-timeout MIN`, 0 for never), so a forgotten
+tab doesn't hold memory. Nothing times out while the user has control or a domain waits for approval. Agents on the
+same profile still share its cookies and storage (that is how they share logins), and the window and the viewer show
+every tab. This keeps agents from mixing up each other's work; it is not a security boundary between agents running
+as the same user.
 
 Actions take an optional `reason` ("Decline cookies"). The window (`show`) has the open tabs on top and the agent's
 timeline on the right: each step with its reason, the element it acted on and whether it failed. Over the page, the

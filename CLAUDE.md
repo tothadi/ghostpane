@@ -90,12 +90,27 @@ Next: M4 (packaging and CI).
 * MCP actions on one tab take turns (a per-tab lock in the server): agents send tool calls in parallel, and a click
   measured while an earlier click is still closing a dialog lands on the dialog.
 * Tab ownership (`crates/mcp/src/host.rs`): every MCP client (the stdio connection, each HTTP session) has its own
-  `ClientId` on the bridge; `Host` records who opened each tab and when an agent last used it. The server's
+  `ClientId` on the bridge; `Host` records who opened each tab and when an agent last used it. Only the owner lists
+  and uses a tab (`tabs`, every tool with a tab, `PollOp` of its operations, its responses in `network_list` and
+  `network_get`); tabs without an owner (a page's popup) are open to all. The window and the viewer show all. The
+  server's
   `ClientGuard` sends `ClientGone` when the last copy of a client's server drops (rmcp ends a session on `DELETE` or
   after its `keep_alive`), and the client's tabs close. `--tab-idle-timeout` (15 min) closes unused tabs, except while
   the user has control or a domain is asked; a late call on such a tab says why. rmcp's `keep_alive` is set 5 min
   above the timeout, so the tab timeout decides, not the session's (rmcp's default of 5 min would close tabs of an
   agent that thinks for a while).
+* Local service (`crates/cli/src/service.rs`, `shared.rs`): `ghostpane service install` writes a launchd agent
+  (`~/Library/LaunchAgents/io.github.tothadi.ghostpane.plist`, log in `~/Library/Logs/GhostPane/`) or a systemd user
+  unit (`ghostpane.service`; tied to `graphical-session.target` when installed with a display, else
+  `default.target`) running `ghostpane serve --service` on the data directory (`$GHOSTPANE_HOME`, else
+  `~/Library/Application Support/GhostPane` or `~/.local/share/ghostpane`: `profiles/`, `token`). `mcp --shared`
+  reads `profiles/ghostpane-serve.json` and bridges stdio to `/mcp` with `ureq` (no CEF): parallel requests in
+  threads, `initialize` and notifications in order, a 404 opens a new session with the agent's stored
+  `initialize`, stdin EOF sends `DELETE`. `serve --service` watches its binary (device and inode, every 10 s): a
+  replaced one exits with 75 (launchd `KeepAlive.SuccessfulExit=false`, systemd `Restart=on-failure` start the new
+  one), a removed one exits with 0. Homebrew runs `uninstall launchctl:` on upgrades too (it deletes the plist), so
+  the cask only has it under `zap`. On Linux the unit runs the binary by the path it was started with (Homebrew's
+  Cellar path changes with each version, `bin/ghostpane` doesn't).
 * Request contexts (one per profile) initialize asynchronously; `Runtime::open_tab` returns `NOT_READY` until
   `on_request_context_initialized`, and callers retry. Creating a browser on an uninitialized context fails.
 * Page access goes through in-process DevTools calls (`engine::devtools`, `SendDevToolsMessage`, results via a
@@ -244,7 +259,9 @@ that window (`screencapture -l <window id>`), never the whole screen (the develo
   `bench/local/mcp_smoke.py` (and `--http`) after changes to the MCP tools (it calls every tool over stdio or HTTP).
   `bench/local/viewer_handoff.py` tests a handoff through the remote viewer and the webhook, and
   `bench/local/domain_rules.py` the domain rules, approval and request log, `bench/local/tab_ownership.py` that
-  tabs close with their HTTP session and after the idle timeout (run them headless).
+  tabs close with their HTTP session and after the idle timeout, `bench/local/shared_service.py` the `mcp --shared`
+  bridge (run them headless). `bench/local/service_check.sh` installs the real launchd or systemd service, uses it
+  and removes it (CI runs it against the packages; locally set `$GHOSTPANE_HOME` to a scratch directory).
 * `bench/fingerprint/` compares GhostPane's fingerprint with installed Chrome (local only); run it after changes
   that touch what the page can observe.
 * Hit real sites sparingly (a handful of requests, no loops), especially protected ones: getting rate limited or
