@@ -1,0 +1,134 @@
+name: CI
+
+# Builds GhostPane and runs its tests on every push: Linux x64 (headless, as on a server) and macOS arm64.
+# Pull requests show the checks of their head commit.
+
+on:
+  push:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    name: Linux x64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build and runtime packages
+        run: |
+          sudo apt-get update
+          # cmake + ninja for CEF's C++ wrapper; the rest are Chromium's runtime libraries.
+          sudo apt-get install -y --no-install-recommends cmake ninja-build \
+            libnss3 libgbm1 libasound2t64 libxkbcommon0 libxcomposite1 libxdamage1 libxrandr2 \
+            libatk1.0-0t64 libatk-bridge2.0-0t64 libcups2t64 libpango-1.0-0 libcairo2 libdrm2 libxshmfence1
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: CEF version
+        id: cef
+        run: echo "version=$(grep -A1 '^name = "cef"$' Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p')" >> "$GITHUB_OUTPUT"
+
+      # The first build downloads the CEF distribution into vendor/cef (see .cargo/config.toml).
+      - uses: actions/cache@v4
+        with:
+          path: vendor/cef
+          key: cef-${{ runner.os }}-${{ runner.arch }}-${{ steps.cef.outputs.version }}
+
+      - name: Build
+        run: cargo build -p ghostpane-cli
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Unit tests
+        run: cargo test --workspace
+
+      - name: Assemble the app directory
+        run: |
+          CEF=$(dirname "$(find vendor/cef -name libcef.so | head -1)")
+          mkdir -p app/locales
+          find "$CEF" -maxdepth 1 -type f -exec cp {} app/ \;
+          cp "$CEF"/locales/* app/locales/
+          cp target/debug/ghostpane app/
+
+      # Ubuntu 23.10+ restricts unprivileged user namespaces (AppArmor), so Chromium's namespace sandbox can't start
+      # and it falls back to the SUID helper, which must be root-owned. Lift the restriction instead of running
+      # without a sandbox (see README, Building on Linux).
+      - name: Allow Chromium's namespace sandbox
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      - name: Local tests (headless)
+        env:
+          LD_LIBRARY_PATH: ${{ github.workspace }}/app
+        run: |
+          python3 -m http.server 8765 --bind 127.0.0.1 --directory bench/local > /dev/null 2>&1 &
+          sleep 1
+          app/ghostpane --profiles "$RUNNER_TEMP/smoke" http://127.0.0.1:8765/ < bench/local/smoke.txt | tee smoke.out
+          grep -q 'event json id=1 status=200' smoke.out
+          python3 bench/local/mcp_smoke.py app/ghostpane
+          python3 bench/local/mcp_smoke.py --http app/ghostpane
+          python3 bench/local/viewer_handoff.py app/ghostpane
+          python3 bench/local/domain_rules.py app/ghostpane
+
+  macos:
+    name: macOS arm64
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build tools
+        run: brew install ninja
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: CEF version
+        id: cef
+        run: echo "version=$(grep -A1 '^name = "cef"$' Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p')" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@v4
+        with:
+          path: vendor/cef
+          key: cef-${{ runner.os }}-${{ runner.arch }}-${{ steps.cef.outputs.version }}
+
+      - name: Build the bundle
+        run: cargo run -p ghostpane-macos-bundle
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Unit tests
+        run: cargo test --workspace
+
+      - name: Local tests
+        run: |
+          B=target/bundle/GhostPane.app/Contents/MacOS/ghostpane
+          python3 -m http.server 8765 --bind 127.0.0.1 --directory bench/local > /dev/null 2>&1 &
+          sleep 1
+          $B --profiles "$RUNNER_TEMP/smoke" http://127.0.0.1:8765/ < bench/local/smoke.txt | tee smoke.out
+          grep -q 'event json id=1 status=200' smoke.out
+          $B --profiles "$RUNNER_TEMP/select" http://127.0.0.1:8765/ < bench/local/select.txt | tee select.out
+          grep -q 'select s=Chelsea trusted=true | select v=A much longer option label trusted=true' select.out
+          python3 bench/local/mcp_smoke.py "$B"
+          python3 bench/local/mcp_smoke.py --http "$B"
+          python3 bench/local/viewer_handoff.py "$B"
+          python3 bench/local/domain_rules.py "$B"
