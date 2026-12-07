@@ -198,7 +198,8 @@ The binary only runs from the bundle (it loads the framework relative to itself)
 `click-ref eN`, `type-ref eN TEXT`, `eval EXPR` in an isolated world); results and events go to
 stdout as `ok …`, `err …`, `event …` lines (load events carry `tab=N`, captures `id=N` in the session's store).
 `GHOSTPANE_CEF_LOG=1`
-enables Chromium logging to stderr. Verify page rendering with `shot PATH`; to check the window itself, capture only
+enables Chromium logging to stderr, `GHOSTPANE_DEBUG=1` traces DevTools calls (sent, answered, expired). The
+`bench/local` scripts write GhostPane's stderr into `$GHOSTPANE_TEST_LOGS` when set; CI uploads them when a job fails. Verify page rendering with `shot PATH`; to check the window itself, capture only
 that window (`screencapture -l <window id>`), never the whole screen (the developer's other apps are on it).
 
 ## Testing

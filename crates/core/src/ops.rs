@@ -157,6 +157,7 @@ impl Runtime {
                     .ok()
                     .and_then(|t| t.host())
                     .is_some_and(|host| devtools::send(&host, id, method, &params.to_string()));
+                debug(format_args!("devtools call {id} tab {tab} {method}: {}", if sent { "sent" } else { "NOT SENT" }));
                 if sent {
                     self.calls.insert(id, PendingCall { op, tab, then, since: Instant::now() });
                 } else {
@@ -167,7 +168,11 @@ impl Runtime {
     }
 
     pub(crate) fn on_devtools_result(&mut self, id: i32, ok: bool, json: &[u8]) {
-        let Some(call) = self.calls.remove(&id) else { return };
+        let Some(call) = self.calls.remove(&id) else {
+            debug(format_args!("devtools result {id} for no pending call ({} bytes)", json.len()));
+            return;
+        };
+        debug(format_args!("devtools result {id} ok={ok} after {} ms ({} bytes)", call.since.elapsed().as_millis(), json.len()));
         let value: Value = serde_json::from_slice(json).unwrap_or(Value::Null);
         let result = if ok {
             Ok(value)
@@ -188,6 +193,7 @@ impl Runtime {
             .collect();
         for id in expired {
             if let Some(c) = self.calls.remove(&id) {
+                debug(format_args!("devtools call {id} tab {} EXPIRED", c.tab));
                 self.done.push(Event::OpDone { op: c.op, tab: c.tab, result: Err("timed out".into()) });
             }
         }
@@ -229,4 +235,12 @@ fn click_node(node: i64, text: Option<String>) -> Next {
             )
         }),
     )
+}
+
+/// `GHOSTPANE_DEBUG=1`: traces DevTools calls on stderr (sent, answered, expired), for chasing lost results.
+fn debug(args: std::fmt::Arguments) {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *ON.get_or_init(|| std::env::var_os("GHOSTPANE_DEBUG").is_some()) {
+        eprintln!("[ghostpane] {args}");
+    }
 }

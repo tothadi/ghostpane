@@ -40,11 +40,24 @@ serve = subprocess.Popen([BIN, "serve", "--listen", "127.0.0.1:0", "--profiles",
     "--notify-webhook", f"http://127.0.0.1:{hook_server.server_port}/hook", "--public-url", "http://ghost.local:7791",
     "--notify-template", '{"chat_id": 42, "text": "GhostPane: {message}\\n{url}"}'],
     stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+serve_log = []
+LOGS = os.environ.get("GHOSTPANE_TEST_LOGS")
+
+
+def keep(line):
+    serve_log.append(line)
+    if LOGS:
+        os.makedirs(LOGS, exist_ok=True)
+        with open(os.path.join(LOGS, "viewer-handoff.log"), "a") as f:
+            f.write(line)
+
+
 for line in serve.stderr:
+    keep(line)
     if "MCP server at" in line:
         PORT = int(line.split("http://127.0.0.1:")[1].split("/")[0])
         break
-threading.Thread(target=lambda: [None for _ in serve.stderr], daemon=True).start()
+threading.Thread(target=lambda: [keep(l) for l in serve.stderr], daemon=True).start()
 session, n = None, 0
 def post(method, params=None, notify=False):
     global session, n
@@ -88,7 +101,13 @@ time.sleep(0.5)
 send({"type": "hand_back"})
 th.join()
 print(f"handoff returned after {time.time() - t0:.1f}s: {result['handoff'].splitlines()[0]!r}")
-field = tool("eval", tab=1, expression="document.querySelector('#q').value").splitlines()[2]
+evaluated = tool("eval", tab=1, expression="document.querySelector('#q').value") or ""
+lines = evaluated.splitlines()
+if len(lines) < 3:
+    print("unexpected eval result:", repr(evaluated))
+    print("handoff result:", repr(result["handoff"]))
+    print("".join(l for l in serve_log[-30:] if "Fontconfig" not in l))
+field = lines[2] if len(lines) > 2 else evaluated
 print("field:", field)
 print("webhook:", hooks)
 serve.terminate(); serve.wait(timeout=15)

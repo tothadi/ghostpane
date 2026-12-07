@@ -115,6 +115,9 @@ jobs:
       - name: Local tests (headless)
         env:
           LD_LIBRARY_PATH: ${{ github.workspace }}/app
+          GHOSTPANE_TEST_LOGS: ${{ runner.temp }}/logs
+          GHOSTPANE_CEF_LOG: "1"
+          GHOSTPANE_DEBUG: "1"
         run: |
           python3 -m http.server 8765 --bind 127.0.0.1 --directory bench/local > /dev/null 2>&1 &
           sleep 1
@@ -124,6 +127,14 @@ jobs:
           python3 bench/local/mcp_smoke.py --http app/ghostpane
           python3 bench/local/viewer_handoff.py app/ghostpane
           python3 bench/local/domain_rules.py app/ghostpane
+
+      - name: Keep the logs of a failed run
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-logs
+          path: ${{ runner.temp }}/logs
+          if-no-files-found: ignore
 
   macos:
     name: macOS arm64
@@ -162,6 +173,10 @@ jobs:
         run: cargo test --workspace
 
       - name: Local tests
+        env:
+          GHOSTPANE_TEST_LOGS: ${{ runner.temp }}/logs
+          GHOSTPANE_CEF_LOG: "1"
+          GHOSTPANE_DEBUG: "1"
         run: |
           B=target/bundle/GhostPane.app/Contents/MacOS/ghostpane
           python3 -m http.server 8765 --bind 127.0.0.1 --directory bench/local > /dev/null 2>&1 &
@@ -174,3 +189,11 @@ jobs:
           python3 bench/local/mcp_smoke.py --http "$B"
           python3 bench/local/viewer_handoff.py "$B"
           python3 bench/local/domain_rules.py "$B"
+
+      - name: Keep the logs of a failed run
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-logs
+          path: ${{ runner.temp }}/logs
+          if-no-files-found: ignore

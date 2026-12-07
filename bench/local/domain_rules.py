@@ -54,11 +54,20 @@ class Ghostpane:
             [BIN, "serve", "--listen", "127.0.0.1:0", "--profiles", os.path.join(WORK, name), "--request-log", self.log,
              "--notify-webhook", f"http://127.0.0.1:{hook_server.server_port}/hook", *flags],
             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        logs = os.environ.get("GHOSTPANE_TEST_LOGS")
+
+        def keep(line):
+            if logs:
+                os.makedirs(logs, exist_ok=True)
+                with open(os.path.join(logs, f"domain-rules-{name}.log"), "a") as f:
+                    f.write(line)
+
         for line in self.proc.stderr:
+            keep(line)
             if "MCP server at" in line:
                 self.port = int(line.split("http://127.0.0.1:")[1].split("/")[0])
                 break
-        threading.Thread(target=lambda: [None for _ in self.proc.stderr], daemon=True).start()
+        threading.Thread(target=lambda: [keep(l) for l in self.proc.stderr], daemon=True).start()
         self.session, self.n = None, 0
         self.post("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}})
         self.post("notifications/initialized", notify=True)
