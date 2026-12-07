@@ -7,8 +7,10 @@ on:
   push:
   workflow_dispatch:
 
+# A newer push cancels the older run on work branches. On development and main every push keeps its run: they are
+# compared with the previous push only, so a cancelled run would leave that change untested.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.ref }}-${{ (github.ref == 'refs/heads/development' || github.ref == 'refs/heads/main') && github.sha || 'latest' }}
   cancel-in-progress: true
 
 permissions:
