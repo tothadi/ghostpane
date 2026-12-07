@@ -1,6 +1,7 @@
-//! Builds the `ghostpane` binary and wraps it into `target/bundle/ghostpane.app`: CEF framework plus
+//! Builds the `ghostpane` binary and wraps it into `target/bundle/GhostPane.app`: CEF framework plus
 //! the helper apps (`ghostpane Helper.app`, `(GPU)`, `(Renderer)`, `(Plugin)`, `(Alerts)`), each running
-//! a copy of the same binary.
+//! a copy of the same binary. The executable keeps its command name; the app is called GhostPane
+//! (bundle directory, `CFBundleName`, `CFBundleDisplayName`), which is what the Dock and menus show.
 //!
 //! Usage: `cargo run -p ghostpane-macos-bundle [-- <output dir>]`
 
@@ -17,23 +18,26 @@ fn main() {
     // Start from a fresh .app: overwriting a binary in place while an older copy still runs (e.g. an
     // MCP server started by an agent) makes macOS kill every new launch of it (SIGKILL, exit 137),
     // because the cached code signature no longer matches the file. New files avoid that.
-    let app = output.join("ghostpane.app");
-    if app.exists() {
-        std::fs::remove_dir_all(&app).expect("cannot remove the previous bundle");
+    let app = output.join("GhostPane.app");
+    for old in [app.clone(), output.join("ghostpane.app")] {
+        if old.exists() {
+            std::fs::remove_dir_all(&old).expect("cannot remove the previous bundle");
+        }
     }
 
     let version = env!("CARGO_PKG_VERSION")
         .parse()
         .expect("invalid package version");
     let info = BundleInfo::new(
-        "ghostpane",
+        "GhostPane",
         "io.github.tothadi.ghostpane",
-        "ghostpane",
+        "GhostPane",
         "English",
         version,
     );
-    match build_bundle(&output, "ghostpane", info) {
-        Ok(path) => println!("bundle: {}", path.display()),
+    // cef-rs names the bundle after the executable (`ghostpane.app`); rename it to the app's name.
+    match build_bundle(&output, "ghostpane", info).and_then(|built| Ok(std::fs::rename(&built, &app)?)) {
+        Ok(()) => println!("bundle: {}", app.display()),
         Err(err) => {
             eprintln!("bundling failed: {err}");
             std::process::exit(1);

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""MCP smoke test: starts ghostpane, calls its tools against the local test page.
+"""MCP smoke test: starts GhostPane, calls its tools against the local test page.
 
 Usage (from the repo root, with the local server of bench/local running on 127.0.0.1:8765):
     python3 bench/local/mcp_smoke.py [--http] [path/to/ghostpane]
@@ -22,10 +22,10 @@ import urllib.request
 
 args = [a for a in sys.argv[1:] if a != "--http"]
 HTTP = "--http" in sys.argv
-BINARY = args[0] if args else "target/bundle/ghostpane.app/Contents/MacOS/ghostpane"
+BINARY = args[0] if args else "target/bundle/GhostPane.app/Contents/MacOS/ghostpane"
 PAGE = "http://127.0.0.1:8765/"
 
-# Its own profiles root: one ghostpane process per root, and an MCP server of an agent session may
+# Its own profiles root: one GhostPane process per root, and an MCP server of an agent session may
 # be running on the repo's profiles/.
 PROFILES = tempfile.mkdtemp(prefix="ghostpane-mcp-smoke-")
 
@@ -50,7 +50,7 @@ class Stdio:
         while wanted - results.keys():
             line = self.proc.stdout.readline()
             if not line:
-                raise SystemExit("ghostpane closed stdout")
+                raise SystemExit("GhostPane closed stdout")
             message = json.loads(line)
             if message.get("id") in wanted:
                 results[message["id"]] = message

@@ -1,4 +1,4 @@
-//! ghostpane: off-screen CEF browsers, with an optional window that can be opened and closed without
+//! GhostPane: off-screen CEF browsers, with an optional window that can be opened and closed without
 //! touching the session. Two front ends:
 //!
 //! - `ghostpane mcp`: an MCP server on stdin/stdout for agents (see `ghostpane-mcp`);
@@ -42,7 +42,7 @@ const USAGE: &str = "usage: ghostpane mcp [--show] [--profile NAME] [--profiles 
 a loopback address. The same server has the remote viewer at http://ADDR/view (token as ?token=...).
 `ghostpane mcp --viewer ADDR` adds the viewer to the stdio server. `ghostpane view` opens the viewer of the
 `ghostpane serve` running on DIR in the default browser.
-On `handoff`, ghostpane POSTs JSON to --notify-webhook (event, message, url, tab), or --notify-template with
+On `handoff`, GhostPane POSTs JSON to --notify-webhook (event, message, url, tab), or --notify-template with
 {message}, {url} and {tab} filled in (e.g. a Telegram sendMessage body). The link is --public-url (the viewer's
 address as the user's devices reach it) or the listen address.
 --record DIR records the agent's steps, the pages (frames when they change) and the responses into a new directory
@@ -155,7 +155,7 @@ impl Options {
                         h.parse().map_err(|_| "bad height")?,
                     );
                 }
-                "-h" | "--help" => return Err("ghostpane".into()),
+                "-h" | "--help" => return Err("GhostPane".into()),
                 s if s.starts_with('-') => return Err(format!("unknown option {s}")),
                 s => opts.url = s.to_string(),
             }
@@ -378,7 +378,7 @@ fn run_mcp(
     let http = match transport {
         Transport::Stdio(out) => {
             ghostpane_mcp::spawn_stdio_server(bridge.clone(), out);
-            eprintln!("ghostpane MCP server on stdio, profile {}", opts.profile);
+            eprintln!("GhostPane MCP server on stdio, profile {}", opts.profile);
             opts.viewer.map(|listen| HttpOptions { listen, token: token.clone(), mcp: false, extra: None })
         }
         Transport::Http => Some(HttpOptions { listen: opts.listen, token: token.clone(), mcp: true, extra: None }),
@@ -389,7 +389,7 @@ fn run_mcp(
         match ghostpane_mcp::spawn_http_server(bridge, http) {
             Ok(addr) => {
                 if mcp {
-                    eprintln!("ghostpane MCP server at http://{addr}/mcp ({auth}), profile {}", opts.profile);
+                    eprintln!("GhostPane MCP server at http://{addr}/mcp ({auth}), profile {}", opts.profile);
                     write_serve_file(profiles_dir, addr, token.as_deref());
                     serving = Some(serve_file(profiles_dir));
                 }

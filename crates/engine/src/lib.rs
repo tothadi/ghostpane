@@ -42,7 +42,7 @@ fn load_framework(helper: bool) -> library_loader::LibraryLoader {
     let loader = library_loader::LibraryLoader::new(&exe, helper);
     assert!(
         loader.load(),
-        "cannot load the CEF framework (run ghostpane from its .app bundle)"
+        "cannot load the CEF framework (run GhostPane from its .app bundle)"
     );
     loader
 }
@@ -66,7 +66,7 @@ impl Engine {
         #[cfg(unix)]
         if let Some(owner) = singleton_owner(profiles_dir) {
             return Err(format!(
-                "{} is in use by another ghostpane (pid {owner}); give this one its own directory with --profiles",
+                "{} is in use by another GhostPane (pid {owner}); give this one its own directory with --profiles",
                 profiles_dir.display()
             ));
         }

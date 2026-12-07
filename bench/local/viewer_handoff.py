@@ -26,7 +26,7 @@ import threading
 import time
 import urllib.request
 
-BIN = sys.argv[1] if len(sys.argv) > 1 else "target/bundle/ghostpane.app/Contents/MacOS/ghostpane"
+BIN = sys.argv[1] if len(sys.argv) > 1 else "target/bundle/GhostPane.app/Contents/MacOS/ghostpane"
 PROFILES = tempfile.mkdtemp(prefix="ghostpane-viewer-handoff-")
 hooks = []
 class Hook(http.server.BaseHTTPRequestHandler):
@@ -38,7 +38,7 @@ hook_server = http.server.HTTPServer(("127.0.0.1", 0), Hook)
 threading.Thread(target=hook_server.serve_forever, daemon=True).start()
 serve = subprocess.Popen([BIN, "serve", "--listen", "127.0.0.1:0", "--profiles", PROFILES,
     "--notify-webhook", f"http://127.0.0.1:{hook_server.server_port}/hook", "--public-url", "http://ghost.local:7791",
-    "--notify-template", '{"chat_id": 42, "text": "ghostpane: {message}\\n{url}"}'],
+    "--notify-template", '{"chat_id": 42, "text": "GhostPane: {message}\\n{url}"}'],
     stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
 for line in serve.stderr:
     if "MCP server at" in line:
@@ -95,5 +95,5 @@ serve.terminate(); serve.wait(timeout=15)
 shutil.rmtree(PROFILES, ignore_errors=True)
 assert result["handoff"].startswith("The user handed back control"), result["handoff"]
 assert field == '"from the viewer"', field
-assert hooks and json.loads(hooks[0])["text"] == "ghostpane: Type your name, then hand back\nhttp://ghost.local:7791/view", hooks
+assert hooks and json.loads(hooks[0])["text"] == "GhostPane: Type your name, then hand back\nhttp://ghost.local:7791/view", hooks
 print("viewer handoff test passed")

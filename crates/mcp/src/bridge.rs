@@ -68,8 +68,8 @@ pub struct Bridge {
 impl Bridge {
     pub async fn call(&self, request: Request) -> Reply {
         let (reply, rx) = oneshot::channel();
-        self.tx.send(Call { request, reply }).map_err(|_| "ghostpane is shutting down".to_string())?;
-        rx.await.map_err(|_| "ghostpane is shutting down".to_string())?
+        self.tx.send(Call { request, reply }).map_err(|_| "GhostPane is shutting down".to_string())?;
+        rx.await.map_err(|_| "GhostPane is shutting down".to_string())?
     }
 
     /// Fire and forget (used for shutdown).

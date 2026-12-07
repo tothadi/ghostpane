@@ -1,6 +1,6 @@
 # Benchmark
 
-Does ghostpane get through where Chrome does? Each run loads every site in [`sites.txt`](sites.txt) once per setup,
+Does GhostPane get through where Chrome does? Each run loads every site in [`sites.txt`](sites.txt) once per setup,
 from a fresh profile, and screenshots the page 8 seconds after load. The screenshots are judged by eye.
 
 ```sh
@@ -17,14 +17,14 @@ Keep runs rare: every run hits each site once per setup, and a flagged IP spoils
 
 ## Results
 
-**2026-12-03**, macOS 27 on Apple M1, home connection in Hungary, Chrome 158.0.8127.89 and ghostpane on CEF 158.0.6
-(same Chromium). Order: Chrome, ghostpane hidden, ghostpane shown, headless Chrome, a few minutes apart per site.
+**2026-12-03**, macOS 27 on Apple M1, home connection in Hungary, Chrome 158.0.8127.89 and GhostPane on CEF 158.0.6
+(same Chromium). Order: Chrome, GhostPane hidden, GhostPane shown, headless Chrome, a few minutes apart per site.
 Headless Chrome runs in its one-shot `--screenshot` mode (no debugging port) with the regular Chrome user agent; its
 8 second settle time is virtual time, which also speeds up the page's timers.
 
 ✅ page loaded (consent dialogs count as loaded) · ⚠️ challenge or soft block · ❌ blocked behind a human check
 
-| Site | Protection | Chrome | Chrome headless | ghostpane hidden | ghostpane shown |
+| Site | Protection | Chrome | Chrome headless | GhostPane hidden | GhostPane shown |
 |---|---|---|---|---|---|
 | tme.eu | Cloudflare | ⚠️ Turnstile checkbox | ⚠️ still verifying | ✅ | ⚠️ Turnstile checkbox (403) |
 | manuals.plus | 403 to plain fetches | ✅ | ✅ | ✅ | ✅ |
@@ -41,17 +41,17 @@ Headless Chrome runs in its one-shot `--screenshot` mode (no debugging port) wit
 | nowsecure.nl | Cloudflare test page | Turnstile widget shown to everyone, no verdict | same | same | same |
 | fingerprint.com bot demo | test page | no verdict on the page | same | same | same |
 
-Of the 12 sites with a verdict: Chrome 10, ghostpane hidden 11, ghostpane shown 10, headless Chrome 8 of 11 (nike.com
+Of the 12 sites with a verdict: Chrome 10, GhostPane hidden 11, GhostPane shown 10, headless Chrome 8 of 11 (nike.com
 left out: virtual time doesn't advance while requests are pending, so a page that never goes quiet never gets its
 screenshot; that is the measurement mode, not a block).
 
 Reading it:
 
-- One load per cell is a sample, not a rate. Cloudflare on tme.eu challenged Chrome and shown ghostpane but not
-  hidden ghostpane, and Amazon challenged both Chromes but neither ghostpane; both look like per-visit decisions,
+- One load per cell is a sample, not a rate. Cloudflare on tme.eu challenged Chrome and shown GhostPane but not
+  hidden GhostPane, and Amazon challenged both Chromes but neither GhostPane; both look like per-visit decisions,
   not a fingerprint. Headless Chrome's blank g2.com page is counted as blocked, but its status is unknown (the
   screenshot mode doesn't report it).
-- **g2.com is the one consistent gap**: DataDome let visible Chrome through and blocked ghostpane in both modes and
+- **g2.com is the one consistent gap**: DataDome let visible Chrome through and blocked GhostPane in both modes and
   headless Chrome. allegro.pl and leboncoin.fr, also DataDome, let everyone through, so g2 runs a stricter policy.
   Visible Chrome went first; every later setup may have inherited a flag on the IP from the first block.
 - Headless Chrome with a fixed user agent did better than the 2026-11-10 test suggested (4 of the 6 original sites,

@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-ghostpane: an agent-first web browser in Rust, Chromium embedded via CEF, headless by default with a live view and
+GhostPane: an agent-first web browser in Rust, Chromium embedded via CEF, headless by default with a live view and
 user takeover on demand. **Read [README.md](README.md) first**: goals, architecture, roadmap.
 
 Status (2026-12-04): M2 done. `ghostpane mcp` serves the browser tools to agents over stdio on macOS arm64 and Linux
@@ -53,7 +53,7 @@ request log.
   value, which can differ from CEF's C++ default. Example: `on_before_resource_load` defaults to `RV_CANCEL`, so a
   `ResourceRequestHandler` without that override aborts every request (`ERR_ABORTED`). Check the zero default of each
   method on a handler you add.
-* One ghostpane process per profiles root: Chromium's singleton lock (`SingletonLock` -> `host-pid`) makes a second
+* One GhostPane process per profiles root: Chromium's singleton lock (`SingletonLock` -> `host-pid`) makes a second
   process hand over and exit, printing "Opening in existing browser session" on stdout. `Engine::start` checks the
   lock and fails with a clear message; give parallel instances (tests, a second agent) their own `--profiles`.
 * MCP mode keeps a duplicate of stdout for the protocol and points fd 1 at stderr before CEF starts, so nothing else
@@ -149,7 +149,7 @@ request log.
   still runs on the real GPU (ANGLE Metal on the Mac). OSR's default background is transparent (alpha 0), so
   `BrowserSettings.background_color` is set to opaque white like Chrome; PNG viewers hide this bug, the window doesn't.
 * Linux (verified 2026-12-04 on CachyOS x86_64, NVIDIA A4000): without `DISPLAY`/`WAYLAND_DISPLAY` CEF fails to
-  start ("Missing X server"), and so does winit's event loop. ghostpane then switches to `ozone-platform=headless` and
+  start ("Missing X server"), and so does winit's event loop. GhostPane then switches to `ozone-platform=headless` and
   ANGLE on Vulkan (`use-angle=vulkan`, `enable-features=Vulkan`): WebGL reports the real GPU, or CEF's bundled
   SwiftShader without one (a strong bot signal on GPU-less servers). No Xvfb needed; `show` answers `err show: no
   display`. With a display (KDE Wayland) the window works. The window's `app_id` / `WM_CLASS` is `ghostpane`
@@ -165,16 +165,16 @@ request log.
 ```sh
 source ~/.cargo/env
 export PATH="$PWD/.tools/bin:$PATH"     # cmake + ninja (project venv) for the CEF wrapper build
-cargo run -p ghostpane-macos-bundle     # builds ghostpane and target/bundle/ghostpane.app
-target/bundle/ghostpane.app/Contents/MacOS/ghostpane [--show] URL < commands.txt
+cargo run -p ghostpane-macos-bundle     # builds ghostpane and target/bundle/GhostPane.app
+target/bundle/GhostPane.app/Contents/MacOS/ghostpane [--show] URL < commands.txt
 ```
 
 `ghostpane mcp [--profiles DIR]` serves the browser tools over MCP on stdin/stdout (`crates/mcp`; stdout belongs to
 the protocol, so nothing else may print there). Register it in Claude Code with an absolute profiles directory, e.g.
-`claude mcp add ghostpane -- $PWD/target/bundle/ghostpane.app/Contents/MacOS/ghostpane mcp --profiles $PWD/profiles`.
+`claude mcp add ghostpane -- $PWD/target/bundle/GhostPane.app/Contents/MacOS/ghostpane mcp --profiles $PWD/profiles`.
 `ghostpane serve [--listen ADDR] [--token-file PATH]` serves the same tools over streamable HTTP
 (`crates/mcp/src/http.rs`, axum + rmcp); a token is required off loopback, and on loopback rmcp's `Host` check stays
-on (DNS rebinding). `bench/local/mcp_smoke.py --http` tests it. Without arguments, ghostpane reads development
+on (DNS rebinding). `bench/local/mcp_smoke.py --http` tests it. Without arguments, GhostPane reads development
 commands from stdin instead.
 
 The binary only runs from the bundle (it loads the framework relative to itself). Commands come one per line on stdin
@@ -190,12 +190,12 @@ that window (`screencapture -l <window id>`), never the whole screen (the develo
 * `bench/local/` is a local smoke test (no network beyond 127.0.0.1); run it after engine changes, and
   `bench/local/mcp_smoke.py` (and `--http`) after changes to the MCP tools (it calls every tool over stdio or HTTP).
   `bench/local/viewer_handoff.py` tests a handoff through the remote viewer and the webhook (run it headless).
-* `bench/fingerprint/` compares ghostpane's fingerprint with installed Chrome (local only); run it after changes
+* `bench/fingerprint/` compares GhostPane's fingerprint with installed Chrome (local only); run it after changes
   that touch what the page can observe.
 * Hit real sites sparingly (a handful of requests, no loops), especially protected ones: getting rate limited or
   flagged spoils the benchmark.
 * Benchmark baseline is the installed Google Chrome; results go into `bench/README.md` as a table.
-* Never use anyone's personal browser profile; ghostpane profiles live under `profiles/` (gitignored).
+* Never use anyone's personal browser profile; GhostPane profiles live under `profiles/` (gitignored).
 * `profiles/` is CEF's root cache directory, like Chrome's "User Data": each session's profile is a request context in
   `profiles/<name>`, the global context uses `profiles/default`. Profiles created before 2026-12-04 kept their data in
   `profiles/<name>/Default/` and start empty under the new layout (sites ask for consent again).

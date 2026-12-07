@@ -1,6 +1,6 @@
 # Example: a player's match statistics from sofascore, through MCP
 
-The M1 end-to-end example: an agent (Claude Code) uses ghostpane's MCP tools to find a match on sofascore.com and
+The M1 end-to-end example: an agent (Claude Code) uses GhostPane's MCP tools to find a match on sofascore.com and
 return one player's statistics as JSON, taken from the page's own network responses.
 
 ## Setup
@@ -10,14 +10,14 @@ Build the bundle and register the MCP server for this repo only (`--scope local`
 ```sh
 cargo run -p ghostpane-macos-bundle
 claude mcp add --scope local ghostpane -- \
-  "$PWD/target/bundle/ghostpane.app/Contents/MacOS/ghostpane" mcp --profiles "$PWD/profiles"
+  "$PWD/target/bundle/GhostPane.app/Contents/MacOS/ghostpane" mcp --profiles "$PWD/profiles"
 ```
 
 The tools appear in the next Claude Code session. After rebuilding the bundle, reconnect with `/mcp`.
 
 ## Prompt
 
-> Use the ghostpane tools to open sofascore.com, find the Liverpool–Sunderland match (2026-12-02) and return
+> Use the GhostPane tools to open sofascore.com, find the Liverpool–Sunderland match (2026-12-02) and return
 > Szoboszlai's match statistics as JSON, from the page's own network responses.
 
 ## What the agent did (2026-12-04, first run)

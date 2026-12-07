@@ -255,7 +255,7 @@ fn egui_pos(x: f64, y: f64) -> ghostpane_ui::Pos2 {
     ghostpane_ui::Pos2::new(x as f32, y as f32)
 }
 
-/// "Page title – ghostpane", like Chrome's "Page title - Google Chrome"; the URL until the page has
+/// "Page title – GhostPane", like Chrome's "Page title - Google Chrome"; the URL until the page has
 /// a title.
 fn window_title(runtime: &Runtime, tab: Option<TabId>) -> String {
     let page = tab.and_then(|t| runtime.tab(t).ok()).map(|t| {
@@ -263,8 +263,8 @@ fn window_title(runtime: &Runtime, tab: Option<TabId>) -> String {
         if title.is_empty() { t.url() } else { title }
     });
     match page {
-        Some(page) if !page.is_empty() => format!("{page} – ghostpane"),
-        _ => "ghostpane".into(),
+        Some(page) if !page.is_empty() => format!("{page} – GhostPane"),
+        _ => "GhostPane".into(),
     }
 }
 

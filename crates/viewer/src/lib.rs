@@ -262,7 +262,7 @@ async fn socket(State(app): State<AppState>, ws: WebSocketUpgrade) -> Response {
 /// The recordings, newest first, as a small HTML page.
 async fn recording_list(State(app): State<AppState>) -> Response {
     let Some(dir) = app.recordings else {
-        return Html(list_page("Recording is off. Start ghostpane with <code>--record DIR</code>.", &[])).into_response();
+        return Html(list_page("Recording is off. Start GhostPane with <code>--record DIR</code>.", &[])).into_response();
     };
     let entries = tokio::task::spawn_blocking(move || {
         let mut names: Vec<String> = fs_names(&dir).into_iter().filter(|n| record::valid_name(n)).collect();
@@ -295,7 +295,7 @@ fn list_page(note: &str, entries: &[(String, usize, usize)]) -> String {
         .collect();
     format!(
         r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Recordings – ghostpane</title><style>
+<title>Recordings – GhostPane</title><style>
 body {{ margin: 0; background: #16191d; color: #e6e8eb; font: 13px/1.4 system-ui, -apple-system, sans-serif; }}
 header {{ height: 36px; display: flex; align-items: center; gap: 12px; padding: 0 16px; border-bottom: 1px solid rgba(255,255,255,.07); }}
 a {{ color: inherit; text-decoration: none; }} header a {{ color: #a3aab3; }} header a:hover {{ color: #e6e8eb; }}

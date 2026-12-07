@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ghostpane</title>
+<title>GhostPane</title>
 <style>
   :root {
     --bg: #16191d; --raised: #22262b; --hairline: rgba(255, 255, 255, 0.07);
@@ -135,7 +135,7 @@ function renderState() {
     return b;
   }));
   const shown = state.tabs.find((t) => t.id === state.shown);
-  document.title = shown ? `${shown.title || shown.url} – ghostpane` : "ghostpane";
+  document.title = shown ? `${shown.title || shown.url} – GhostPane` : "GhostPane";
   const c = state.control || {};
   const control = $("control");
   control.className = c.request ? "asks" : "";
