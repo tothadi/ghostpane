@@ -167,13 +167,19 @@ wrap_app! {
             );
             // Linux without a display server: Chromium's headless Ozone platform instead of X11 or
             // Wayland, which would fail to initialize (rendering is off-screen anyway). ANGLE's
-            // default GL backend also wants an X display, so it runs on Vulkan: the real GPU if
-            // there is one, CEF's bundled SwiftShader otherwise.
+            // default GL backend also wants an X display. With a GPU it runs on Vulkan (the real
+            // GPU); without one (servers, CI) on SwiftShader: ANGLE's Vulkan backend there needs
+            // surface extensions SwiftShader's Vulkan doesn't offer, and the GPU process would fail
+            // to start over and over (thousands of times a minute, starving the browser).
             #[cfg(target_os = "linux")]
             if std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none() {
                 cl.append_switch_with_value(Some(&"ozone-platform".into()), Some(&"headless".into()));
-                cl.append_switch_with_value(Some(&"use-angle".into()), Some(&"vulkan".into()));
-                cl.append_switch_with_value(Some(&"enable-features".into()), Some(&"Vulkan".into()));
+                if has_gpu_render_node() {
+                    cl.append_switch_with_value(Some(&"use-angle".into()), Some(&"vulkan".into()));
+                    cl.append_switch_with_value(Some(&"enable-features".into()), Some(&"Vulkan".into()));
+                } else {
+                    cl.append_switch_with_value(Some(&"use-angle".into()), Some(&"swiftshader".into()));
+                }
             }
             // Development only: extra Chromium switches for experiments, e.g. GPU backends on Linux
             // ("use-angle=vulkan enable-features=Vulkan"). Control-layer switches stay forbidden.
@@ -197,4 +203,12 @@ wrap_app! {
             }
         }
     }
+}
+
+/// A GPU the browser can render on: a DRM render node (`/dev/dri/renderD128`, ...).
+#[cfg(target_os = "linux")]
+fn has_gpu_render_node() -> bool {
+    std::fs::read_dir("/dev/dri")
+        .map(|entries| entries.flatten().any(|e| e.file_name().to_string_lossy().starts_with("renderD")))
+        .unwrap_or(false)
 }
