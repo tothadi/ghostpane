@@ -103,7 +103,20 @@ impl Host {
                 let since = Instant::now().checked_sub(Duration::from_millis(since_ms)).unwrap_or_else(Instant::now);
                 let t = rt.tab(tab)?;
                 let net_count = rt.net(t.session)?.lock().unwrap().len();
+                // Domain rules: what was refused since the action started, and what waits for the user.
+                let (refused, asking) = match rt.policy() {
+                    Some(p) => (
+                        p.refused_since(since)
+                            .into_iter()
+                            .map(|(host, verdict, n)| json!({ "host": host, "verdict": verdict.as_str(), "requests": n }))
+                            .collect::<Vec<_>>(),
+                        p.questions().into_iter().map(|q| q.host).collect::<Vec<_>>(),
+                    ),
+                    None => (Vec::new(), Vec::new()),
+                };
                 Ok(json!({
+                    "refused": refused,
+                    "asking": asking,
                     "url": t.url(),
                     "title": t.title(),
                     "loading": t.page().loading.get(),

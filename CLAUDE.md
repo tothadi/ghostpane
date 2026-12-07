@@ -3,14 +3,14 @@
 GhostPane: an agent-first web browser in Rust, Chromium embedded via CEF, headless by default with a live view and
 user takeover on demand. **Read [README.md](README.md) first**: goals, architecture, roadmap.
 
-Status (2026-12-04): M2 done. `ghostpane mcp` serves the browser tools to agents over stdio on macOS arm64 and Linux
+Status (2026-12-07): M3 done. `ghostpane mcp` serves the browser tools to agents over stdio on macOS arm64 and Linux
 x86_64 (also without a display): sessions per profile, tabs, snapshots with references, human-like host input,
 network store, isolated-world eval; end-to-end run in `examples/sofascore/`. M0 benchmark and fingerprint results are
 in `bench/`; Windows is moved to M4. M2 (window UI): native `<select>` popups, an overlay with the agent's pointer,
 clicks and target, a tab strip, the agent's timeline (MCP tools take an optional `reason`), takeover and hand-back,
-and the `handoff` tool. M3 in progress: MCP over HTTP (`ghostpane serve`), the remote viewer with takeover,
-`handoff` without a display, webhook notifications, recording and replay (`--record DIR`); next domain rules and a
-request log.
+and the `handoff` tool. M3: MCP over HTTP (`ghostpane serve`), the remote viewer with takeover, `handoff` without a
+display, webhook notifications, recording and replay (`--record DIR`), domain rules with approval and a request log.
+Next: M4 (packaging and CI).
 
 ## Working with developers
 
@@ -138,6 +138,12 @@ request log.
   `frames/<ms>-t<tab>.jpg`). The main thread copies frames into a bounded queue (8) and skips a frame when it's
   full; a writer thread encodes and writes. Frames don't carry the overlay. The replay routes accept only names and
   frame files the recorder makes (`valid_name`, `valid_frame`), so paths can't leave the recordings directory.
+* Domain rules (`engine::policy`): `on_before_resource_load` asks `Policy::check` on the IO thread (browser requests
+  in `GpResourceRequestHandler`, browserless ones such as service workers through the request context's handler).
+  Asked requests return `RV_CONTINUE_ASYNC` and keep their `Callback` until `Policy::decide` or `expire` (2 min) on
+  the main thread. Deny wins over allow, then this run's answers; only http(s)/ws(s) hosts are checked. The policy
+  must be set on the runtime (`set_policy`) before the first session: contexts and browsers take it at creation.
+  Requests are logged at completion (refused ones when refused).
 * HTTP auth: bearer header, `ghostpane_token` cookie or `?token=`; a query token gets the cookie set (HttpOnly,
   SameSite=Strict, 30 days) when the token is cookie-safe, so notification links can leave the token out.
 * SIGTERM and Ctrl-C reach Chromium's own handler too (tokio chains to it), which ends the process after a clean
@@ -189,7 +195,8 @@ that window (`screencapture -l <window id>`), never the whole screen (the develo
 
 * `bench/local/` is a local smoke test (no network beyond 127.0.0.1); run it after engine changes, and
   `bench/local/mcp_smoke.py` (and `--http`) after changes to the MCP tools (it calls every tool over stdio or HTTP).
-  `bench/local/viewer_handoff.py` tests a handoff through the remote viewer and the webhook (run it headless).
+  `bench/local/viewer_handoff.py` tests a handoff through the remote viewer and the webhook, and
+  `bench/local/domain_rules.py` the domain rules, approval and request log (run both headless).
 * `bench/fingerprint/` compares GhostPane's fingerprint with installed Chrome (local only); run it after changes
   that touch what the page can observe.
 * Hit real sites sparingly (a handful of requests, no loops), especially protected ones: getting rate limited or

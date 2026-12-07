@@ -9,6 +9,7 @@ pub mod browser;
 pub mod devtools;
 pub mod display;
 pub mod input;
+pub mod policy;
 
 pub use cef;
 

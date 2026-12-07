@@ -6,6 +6,7 @@
 //! `Arc<Mutex<_>>`.
 
 use crate::display::{CHROME_TOOLBAR_HEIGHT, Display, window_rect};
+use crate::policy::{LogEntry, Policy, Verdict, host_of};
 use cef::*;
 use std::cell::{Cell, RefCell};
 use std::os::raw::c_int;
@@ -222,7 +223,11 @@ const MAX_BODY: usize = 16 * 1024 * 1024;
 /// A request context (cookies, cache, local storage) persisted in `cache_dir`, which must be inside
 /// the root cache directory given to [`crate::Engine::start`]. CEF initializes it asynchronously:
 /// browsers can use it once `ready` turns true.
-pub fn create_request_context(cache_dir: &Path, ready: Arc<AtomicBool>) -> Option<RequestContext> {
+pub fn create_request_context(
+    cache_dir: &Path,
+    ready: Arc<AtomicBool>,
+    policy: Option<Arc<Policy>>,
+) -> Option<RequestContext> {
     let languages = crate::display::preferred_languages();
     let settings = RequestContextSettings {
         cache_path: CefString::from(cache_dir.to_string_lossy().as_ref()),
@@ -230,19 +235,38 @@ pub fn create_request_context(cache_dir: &Path, ready: Arc<AtomicBool>) -> Optio
         accept_language_list: CefString::from(crate::display::accept_language_list(&languages).as_str()),
         ..Default::default()
     };
-    let mut handler = ContextReady::new(ready);
+    let mut handler = ContextReady::new(ready, policy);
     request_context_create_context(Some(&settings), Some(&mut handler))
 }
 
 wrap_request_context_handler! {
     struct ContextReady {
         ready: Arc<AtomicBool>,
+        policy: Option<Arc<Policy>>,
     }
 
-    // resource_request_handler keeps its generated None, which matches CEF's default.
     impl RequestContextHandler {
         fn on_request_context_initialized(&self, _request_context: Option<&mut RequestContext>) {
             self.ready.store(true, Ordering::Release);
+        }
+
+        /// Requests without a browser (service workers, ...) get the domain rules too; browsers'
+        /// requests go through their own handler ([`GpRequestHandler`]).
+        fn resource_request_handler(
+            &self,
+            browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            _request: Option<&mut Request>,
+            _is_navigation: c_int,
+            _is_download: c_int,
+            _request_initiator: Option<&CefString>,
+            _disable_default_handling: Option<&mut c_int>,
+        ) -> Option<ResourceRequestHandler> {
+            let policy = self.policy.clone()?;
+            if browser.is_some() {
+                return None;
+            }
+            Some(PolicyHandler::new(policy, Arc::new(Mutex::new(None))))
         }
     }
 }
@@ -254,6 +278,8 @@ pub struct BrowserSinks {
     pub page: std::rc::Rc<PageState>,
     pub net: NetStore,
     pub events: EventSender,
+    /// Domain rules and the request log, if set up.
+    pub policy: Option<Arc<Policy>>,
 }
 
 /// Creates an off-screen browser for `url` in `context` (the global context when `None`).
@@ -293,13 +319,13 @@ pub fn create_browser(
 }
 
 fn build_client(display: Display, sinks: BrowserSinks) -> Client {
-    let BrowserSinks { key, page, net, events } = sinks;
+    let BrowserSinks { key, page, net, events, policy } = sinks;
     GpClient::new(
         GpRenderHandler::new(page.clone(), display),
         GpLoadHandler::new(page.clone(), key, events.clone()),
         GpDisplayHandler::new(page.clone()),
         GpLifeSpanHandler::new(page),
-        GpRequestHandler::new(net, key, events),
+        GpRequestHandler::new(net, key, events, policy),
     )
 }
 
@@ -520,6 +546,7 @@ wrap_request_handler! {
         net: NetStore,
         key: BrowserKey,
         events: EventSender,
+        policy: Option<Arc<Policy>>,
     }
 
     impl RequestHandler {
@@ -538,6 +565,8 @@ wrap_request_handler! {
                 self.key,
                 self.events.clone(),
                 Arc::new(Mutex::new(None)),
+                self.policy.clone(),
+                Arc::new(Mutex::new(None)),
             ))
         }
     }
@@ -546,25 +575,107 @@ wrap_request_handler! {
 /// The filter of the request being handled, shared with `on_resource_load_complete`.
 type CaptureSlot = Arc<Mutex<Option<Arc<Mutex<FilterState>>>>>;
 
+/// The request a handler decided on, for logging when it completes.
+type DecisionSlot = Arc<Mutex<Option<(LogEntry, Verdict)>>>;
+
+/// Checks a request against the domain rules (IO thread). Without a policy everything continues.
+fn decide(
+    policy: &Option<Arc<Policy>>,
+    slot: &DecisionSlot,
+    tab: Option<BrowserKey>,
+    request: Option<&mut Request>,
+    callback: Option<&mut Callback>,
+) -> ReturnValue {
+    let (Some(policy), Some(request)) = (policy, request) else { return ReturnValue::CONTINUE };
+    let url = CefString::from(&request.url()).to_string();
+    let entry = LogEntry {
+        tab,
+        method: CefString::from(&request.method()).to_string(),
+        resource_type: resource_type_name(request.resource_type()),
+        host: host_of(&url),
+        url,
+    };
+    let (rv, verdict) = if policy.restricts() {
+        policy.check(entry.clone(), callback.as_deref())
+    } else {
+        (ReturnValue::CONTINUE, Verdict::Allowed)
+    };
+    *slot.lock().unwrap() = Some((entry, verdict));
+    rv
+}
+
+/// Logs a request that went through (refused ones are logged when refused).
+fn log_complete(policy: &Option<Arc<Policy>>, slot: &DecisionSlot, response: Option<&mut Response>, status: UrlrequestStatus, bytes: i64) {
+    let (Some(policy), Some((entry, verdict))) = (policy, slot.lock().unwrap().take()) else { return };
+    if !matches!(verdict, Verdict::Allowed | Verdict::Approved | Verdict::Asking) {
+        return;
+    }
+    let verdict = if verdict == Verdict::Asking { Verdict::Approved } else { verdict };
+    let outcome = match status {
+        UrlrequestStatus::SUCCESS => "success",
+        UrlrequestStatus::CANCELED => "canceled",
+        UrlrequestStatus::FAILED => "failed",
+        _ => "other",
+    };
+    let code = response.map_or(0, |r| r.status());
+    policy.write_log(&entry, verdict, Some((code, outcome, bytes)));
+}
+
+// Requests without a browser: domain rules and the request log only.
+wrap_resource_request_handler! {
+    struct PolicyHandler {
+        policy: Arc<Policy>,
+        decision: DecisionSlot,
+    }
+
+    impl ResourceRequestHandler {
+        // Not the zero default (RV_CANCEL, which would abort every request): see GpResourceRequestHandler.
+        fn on_before_resource_load(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            request: Option<&mut Request>,
+            callback: Option<&mut Callback>,
+        ) -> ReturnValue {
+            decide(&Some(self.policy.clone()), &self.decision, None, request, callback)
+        }
+
+        fn on_resource_load_complete(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            _request: Option<&mut Request>,
+            response: Option<&mut Response>,
+            status: UrlrequestStatus,
+            received_content_length: i64,
+        ) {
+            log_complete(&Some(self.policy.clone()), &self.decision, response, status, received_content_length);
+        }
+    }
+}
+
 wrap_resource_request_handler! {
     struct GpResourceRequestHandler {
         net: NetStore,
         key: BrowserKey,
         events: EventSender,
         capture: CaptureSlot,
+        policy: Option<Arc<Policy>>,
+        decision: DecisionSlot,
     }
 
     impl ResourceRequestHandler {
         /// cef-rs installs every callback and its generated default here is RV_CANCEL (zero),
-        /// unlike CEF's C++ default: without this override every request is aborted.
+        /// unlike CEF's C++ default: without this override every request is aborted. Here the
+        /// domain rules decide (continue, cancel, or wait for the user's approval).
         fn on_before_resource_load(
             &self,
             _browser: Option<&mut Browser>,
             _frame: Option<&mut Frame>,
-            _request: Option<&mut Request>,
-            _callback: Option<&mut Callback>,
+            request: Option<&mut Request>,
+            callback: Option<&mut Callback>,
         ) -> ReturnValue {
-            ReturnValue::CONTINUE
+            decide(&self.policy, &self.decision, Some(self.key), request, callback)
         }
 
         fn resource_response_filter(
@@ -608,10 +719,11 @@ wrap_resource_request_handler! {
             _browser: Option<&mut Browser>,
             _frame: Option<&mut Frame>,
             _request: Option<&mut Request>,
-            _response: Option<&mut Response>,
+            response: Option<&mut Response>,
             status: UrlrequestStatus,
             received_content_length: i64,
         ) {
+            log_complete(&self.policy, &self.decision, response, status, received_content_length);
             let Some(state) = self.capture.lock().unwrap().take() else { return };
             let st = std::mem::take(&mut *state.lock().unwrap());
             if status != UrlrequestStatus::SUCCESS {

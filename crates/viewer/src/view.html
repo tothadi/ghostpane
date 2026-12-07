@@ -32,8 +32,10 @@
     background: var(--accent); border-radius: 1px; }
   #control { color: var(--secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 40%; }
   #control.asks { color: var(--primary); }
-  #handback { background: var(--accent); color: #000; }
-  #handback:hover { background: #34c993; color: #000; }
+  #handback, .primary { background: var(--accent); color: #000; }
+  #handback:hover, .primary:hover { background: #34c993; color: #000; }
+  .quiet { background: var(--raised); color: var(--primary); }
+  #question { color: var(--primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 40%; }
   #stage { outline: none; }
   #overlay { touch-action: none; cursor: default; }
   #toggle.on { background: var(--raised); color: var(--primary); }
@@ -67,6 +69,10 @@
 <header>
   <span id="live" title="Disconnected"></span>
   <nav id="tabs"></nav>
+  <span id="question" hidden></span>
+  <button id="allow" class="primary" hidden>Allow</button>
+  <button id="always" class="quiet" hidden>Always</button>
+  <button id="deny" class="quiet" hidden>Deny</button>
   <span id="control"></span>
   <button id="handback" hidden>Hand back to agent</button>
   <a id="recordings" href="/recordings">Recordings</a>
@@ -141,7 +147,16 @@ function renderState() {
   control.className = c.request ? "asks" : "";
   control.textContent = c.user ? (c.request ? `Agent asks: ${c.request}` : "You have control") : "";
   control.title = c.request || "";
-  $("handback").hidden = !c.user;
+  // A domain waiting for approval comes first: a page waits for the answer.
+  const q = (state.questions || [])[0];
+  for (const id of ["question", "allow", "always", "deny"]) $(id).hidden = !q;
+  if (q) {
+    const more = state.questions.length > 1 ? ` (+${state.questions.length - 1} more)` : "";
+    $("question").textContent = `Allow requests to ${q.host}?${more}`;
+    $("question").title = q.url;
+    control.textContent = "";
+  }
+  $("handback").hidden = !c.user || !!q;
   if (!state.shown) $("empty").hidden = false;
   layout();
 }
@@ -323,6 +338,13 @@ $("stage").addEventListener("keydown", (e) => {
   e.preventDefault();
 });
 $("handback").onclick = () => send({ type: "hand_back" });
+const answer = (allow, always) => {
+  const q = (state.questions || [])[0];
+  if (q) send({ type: "approve", host: q.host, allow, always });
+};
+$("allow").onclick = () => answer(true, false);
+$("always").onclick = () => answer(true, true);
+$("deny").onclick = () => answer(false, false);
 
 $("toggle").onclick = () => {
   document.body.classList.toggle("no-timeline");
