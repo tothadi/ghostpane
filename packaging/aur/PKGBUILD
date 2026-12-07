@@ -1,0 +1,30 @@
+# Maintainer: Adam Toth <tothadi at users dot noreply dot github dot com>
+# ghostpane-bin: GhostPane's release tarball from GitHub. The release workflow fills in pkgver and the checksum.
+pkgname=ghostpane-bin
+pkgver=0.0.1
+pkgrel=1
+pkgdesc="Web browser built for AI agents (Chromium engine via CEF), with MCP tools, a live view and takeover"
+arch=('x86_64')
+url="https://github.com/tothadi/ghostpane"
+license=('MIT')
+depends=('alsa-lib' 'at-spi2-core' 'cairo' 'dbus' 'expat' 'glib2' 'libcups' 'libx11' 'libxcb' 'libxcomposite'
+         'libxdamage' 'libxext' 'libxfixes' 'libxkbcommon' 'libxrandr' 'mesa' 'nspr' 'nss' 'pango' 'systemd-libs')
+optdepends=('ttf-liberation: fonts metric-compatible with common web fonts'
+            'xdg-utils: ghostpane view opens the remote viewer in the browser')
+provides=('ghostpane')
+conflicts=('ghostpane')
+options=('!strip' '!debug')
+source=("$url/releases/download/v$pkgver/ghostpane-$pkgver-linux-x86_64.tar.gz")
+sha256sums=('SKIP')
+
+package() {
+  install -d "$pkgdir/opt/ghostpane" "$pkgdir/usr/bin"
+  cp -a "ghostpane-$pkgver/." "$pkgdir/opt/ghostpane/"
+  rm "$pkgdir/opt/ghostpane/ghostpane.desktop" "$pkgdir/opt/ghostpane/ghostpane.svg"
+  ln -s /opt/ghostpane/ghostpane "$pkgdir/usr/bin/ghostpane"
+  install -Dm644 "ghostpane-$pkgver/ghostpane.desktop" "$pkgdir/usr/share/applications/ghostpane.desktop"
+  install -Dm644 "ghostpane-$pkgver/ghostpane.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/ghostpane.svg"
+  install -Dm644 "ghostpane-$pkgver/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  # Chromium's SUID sandbox helper, used where unprivileged user namespaces are off.
+  chmod 4755 "$pkgdir/opt/ghostpane/chrome-sandbox"
+}

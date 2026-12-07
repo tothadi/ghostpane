@@ -250,25 +250,23 @@ helper apps CEF needs.
 ### Linux
 
 ```sh
-cargo build -p ghostpane-cli
-# The binary runs next to the CEF files:
-CEF=$(dirname "$(find vendor/cef -name libcef.so | head -1)")
-mkdir -p app/locales
-find "$CEF" -maxdepth 1 -type f -exec cp {} app/ \;
-cp "$CEF"/locales/* app/locales/
-cp target/debug/ghostpane app/
-LD_LIBRARY_PATH="$PWD/app" app/ghostpane --help
+packaging/linux/package.sh          # release build -> target/package/ghostpane-<version>-linux-x86_64.tar.gz
+packaging/linux/package.sh --deb    # also ghostpane_<version>_amd64.deb (needs dpkg-deb)
 ```
 
-It needs the usual Chromium runtime libraries (NSS, GBM, ALSA and the like). Chromium's sandbox uses unprivileged
-user namespaces; Ubuntu 23.10 and later restrict them, and then GhostPane stops at start ("The SUID sandbox helper
-binary was found, but is not configured correctly"). Either make the SUID helper root-owned
-(`sudo chown root:root app/chrome-sandbox && sudo chmod 4755 app/chrome-sandbox`) or allow the namespaces
-(`sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`). GhostPane never runs without the sandbox: agents
-visit arbitrary sites. Without a display server
-(`DISPLAY`/`WAYLAND_DISPLAY` unset) GhostPane runs headless on its own: no Xvfb needed, the window is unavailable and
-the remote viewer takes its place. WebGL uses the GPU through Vulkan when there is one. Until M4 sets an `rpath`, the
-binary finds `libcef.so` only through `LD_LIBRARY_PATH`, and the window icon needs an installed `.desktop` file.
+The tarball unpacks to a directory with the `ghostpane` binary next to the CEF files; it runs from there
+(`ghostpane-<version>/ghostpane --help`, the binary finds `libcef.so` beside itself). The `.deb` installs into
+`/opt/ghostpane` with `/usr/bin/ghostpane`, the `.desktop` file and the icon (the window's `app_id` is `ghostpane`).
+`packaging/aur/PKGBUILD` packages the tarball for Arch (`ghostpane-bin`). The same package serves servers: without a
+display server (`DISPLAY`/`WAYLAND_DISPLAY` unset) GhostPane runs headless on its own (no Xvfb), the remote viewer
+takes the window's place, and WebGL uses the GPU through Vulkan when there is one, SwiftShader otherwise.
+
+It needs the usual Chromium runtime libraries (NSS, GBM, ALSA and the like; the `.deb` lists them). Chromium's
+sandbox uses unprivileged user namespaces; where they are restricted (Ubuntu 23.10 and later), it uses the SUID helper
+`chrome-sandbox` instead, which must be owned by root with mode 4755. The `.deb` and the AUR package set that up; for
+the tarball run `sudo chown root:root chrome-sandbox && sudo chmod 4755 chrome-sandbox` in its directory, or allow
+the namespaces (`sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`). GhostPane never runs without the
+sandbox: agents visit arbitrary sites.
 
 ### Releases (M4)
 
