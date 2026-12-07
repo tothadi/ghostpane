@@ -66,6 +66,8 @@ pub enum ViewerEvent {
     Key { tab: TabId, key: String },
     Text { tab: TabId, text: String },
     HandBack,
+    /// The user's answer about a domain.
+    Approve { host: String, allow: bool, always: bool },
 }
 
 /// What the main thread publishes and the viewer's clients read.
@@ -187,6 +189,7 @@ fn state_signature(rt: &Runtime, shown: Option<TabId>) -> u64 {
         Control::Agent => 0u8.hash(&mut h),
         Control::User { request, .. } => (1u8, request).hash(&mut h),
     }
+    rt.policy().map(|p| p.seq()).hash(&mut h);
     h.finish()
 }
 
@@ -210,7 +213,17 @@ fn state_json(rt: &Runtime, shown: Option<TabId>) -> Value {
         Control::Agent => json!({ "user": false }),
         Control::User { request, .. } => json!({ "user": true, "request": request }),
     };
-    json!({ "type": "state", "tabs": tabs, "shown": shown, "marks": marks, "viewport": viewport, "control": control })
+    let questions: Vec<Value> = rt
+        .policy()
+        .map(|p| p.questions())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|q| json!({ "host": q.host, "url": q.url, "tab": q.tab, "requests": q.requests }))
+        .collect();
+    json!({
+        "type": "state", "tabs": tabs, "shown": shown, "marks": marks, "viewport": viewport, "control": control,
+        "questions": questions,
+    })
 }
 
 fn timeline_json(rt: &Runtime) -> Value {
@@ -441,6 +454,11 @@ fn parse_event(m: &Value) -> Option<ViewerEvent> {
         "key" => ViewerEvent::Key { tab: tab()?, key: m["key"].as_str()?.to_string() },
         "text" => ViewerEvent::Text { tab: tab()?, text: m["text"].as_str()?.to_string() },
         "hand_back" => ViewerEvent::HandBack,
+        "approve" => ViewerEvent::Approve {
+            host: m["host"].as_str()?.to_string(),
+            allow: m["allow"].as_bool()?,
+            always: m["always"].as_bool().unwrap_or(false),
+        },
         _ => return None,
     })
 }
@@ -494,6 +512,10 @@ mod tests {
         assert_eq!(e(r#"{"type":"wheel","tab":1,"x":1,"y":2,"dx":0,"dy":120}"#), Some(ViewerEvent::Wheel { tab: 1, x: 1, y: 2, dx: 0, dy: 120 }));
         assert_eq!(e(r#"{"type":"text","tab":2,"text":"é"}"#), Some(ViewerEvent::Text { tab: 2, text: "é".into() }));
         assert_eq!(e(r#"{"type":"hand_back"}"#), Some(ViewerEvent::HandBack));
+        assert_eq!(
+            e(r#"{"type":"approve","host":"a.com","allow":true}"#),
+            Some(ViewerEvent::Approve { host: "a.com".into(), allow: true, always: false })
+        );
         assert_eq!(e(r#"{"type":"pointer","kind":"down","x":1,"y":1}"#), None);
     }
 

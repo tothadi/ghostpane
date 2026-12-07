@@ -27,3 +27,8 @@ Remote viewer: `python3 bench/local/viewer_handoff.py` runs `ghostpane serve` wi
 `handoff`, and plays the user through the viewer's WebSocket (click into the field, type, hand back). It checks the
 handoff's result, the typed text and the notification body, and ends with `viewer handoff test passed`. Run it on a
 machine without a display (Linux, `DISPLAY` unset) for the viewer-only path; with a display the window opens too.
+
+Domain rules: `python3 bench/local/domain_rules.py` uses `localhost` as a second domain next to `127.0.0.1`. It checks
+a denied domain (blocked, the agent told why), approval of a new domain through the viewer (the agent told it waits,
+the webhook notified, "Always" written to the rules file, the page loading afterwards) and the request log's verdicts.
+It ends with `domain rules test passed`; run it headless.

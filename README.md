@@ -13,12 +13,13 @@ It doesn't remote-control an installed Chrome. It's its own application, written
 what the agent is doing, you open a pane and watch live: which pages it opens, where it clicks, what it types and why.
 You can take over at any moment and hand control back.
 
-> **Status: M2 done, early.** On macOS and Linux (also without a display server) GhostPane runs as an MCP server for
-> agents: off-screen tabs in persistent profiles, page snapshots with references, trusted human-like input, the
-> page's own JSON responses, isolated-world scripts. A window opens and closes on running sessions without
-> restarting them: it shows the agent's pointer and clicks, a timeline of its steps, and lets you take over and hand
-> back; the agent can hand a step to you (`handoff`). The remote viewer and release builds are next (see
-> [Roadmap](#roadmap)).
+> **Status: M3 done, early.** On macOS and Linux (also without a display server) GhostPane runs as an MCP server for
+> agents, over stdio or HTTP: off-screen tabs in persistent profiles, page snapshots with references, trusted
+> human-like input, the page's own JSON responses, isolated-world scripts. A window opens and closes on running
+> sessions without restarting them, and a remote viewer shows the same in any browser: the agent's pointer and
+> clicks, a timeline of its steps, takeover and hand-back, and `handoff` when the agent needs you, with webhook
+> notifications. Runs can be recorded and replayed, and domain rules decide which sites pages may reach. Release
+> builds are next (see [Roadmap](#roadmap)).
 > See [examples/sofascore](examples/sofascore/) for an agent run end to end.
 
 ## Why
@@ -196,8 +197,21 @@ their reasons and outcomes, each tab's page whenever it changes (JPEG, at most t
 responses (without bodies). The viewer lists them at `/recordings` and replays them: a timeline to scrub, every step
 marked on it, one click to jump to the page as it was after a step. Recordings stay on the machine.
 
-Planned: domain allow and deny lists with approval for new domains, a request log, a one-shot `fetch` with
-extraction.
+**Domain rules** decide which sites the pages may reach (for `serve` and `mcp`):
+
+- `--deny DOMAIN` blocks a domain and its subdomains; `--allow DOMAIN` makes the allowed domains the only ones that
+  load. Deny wins over allow.
+- `--approve-new` asks you about any other domain: the window (it opens for the question) and the viewer show
+  "Allow requests to example.com?" with Allow, Always and Deny, and the webhook gets an `approval` event. The page's
+  requests wait up to 2 minutes for the answer, then count as denied. The agent sees blocked and waiting domains in
+  its action results.
+- `--domain-rules FILE` keeps the lists in a JSON file (`{"allow": [...], "deny": [...]}`) and records Always answers.
+- `--request-log FILE` logs every request as a JSON line (time, tab, method, type, host, URL, verdict, status); with
+  `--record` the log goes into the recording by default.
+
+Workers' requests are checked too; only http(s) and ws(s) are, never `data:` or `blob:` URLs.
+
+Planned: a one-shot `fetch` with extraction.
 
 ## Roadmap
 
@@ -206,7 +220,7 @@ extraction.
 | **M0** Spike and benchmark ✅ | Minimal Rust and CEF app on macOS: load a page, show it in a window, click and type, capture a JSON response. Benchmark against JavaScript-heavy and bot-protected sites (the six above, sofascore, Cloudflare and DataDome pages), hidden and shown, compared with stock Chrome; fingerprint checks; Linux (headless and with a window). Decides whether a custom CEF build is needed. |
 | **M1** Core and MCP (stdio) ✅ | Sessions, tabs, profiles, input, network store, snapshots with references, action results, in-page fetch. End-to-end example: sofascore player statistics as JSON. |
 | **M2** Window UI ✅ | Show and hide on running sessions, overlay, action timeline, takeover and hand-back. |
-| **M3** Remote viewer and MCP over HTTP | MCP over HTTP; live view in a browser for headless servers, with takeover and `handoff`; handoff notifications (webhook); recording and replay; domain allow and deny lists with approval for new domains, and a request log. |
+| **M3** Remote viewer and MCP over HTTP ✅ | MCP over HTTP; live view in a browser for headless servers, with takeover and `handoff`; handoff notifications (webhook); recording and replay; domain allow and deny lists with approval for new domains, and a request log. |
 | **M4** Packaging and CI | Builds for all three platforms (Windows first tested here), signed macOS bundle, Linux server variant (rpath, `.desktop` file and icon), CEF update workflow, release binaries of the standard variant, tested instructions and patches for the codecs build. |
 
 ## Building
@@ -242,8 +256,9 @@ about every four weeks, so the build has to be repeated with each GhostPane upda
   solve CAPTCHAs or evade access controls. Respect the terms of service and rate limits of the sites you visit.
 - Page content is untrusted input for an agent. Tool results mark it as page data, so agents can treat it as data, not
   instructions.
-- Optional domain allow and deny lists, and approval for new domains. No autofill of stored credentials. Downloads go
-  into a per-session directory, and every action and request is logged per session.
+- Optional domain allow and deny lists, approval for new domains, and a request log (`--request-log`); every agent
+  action is in the timeline and, with `--record`, on disk. No autofill of stored credentials. Downloads go into a
+  per-session directory (planned).
 - Profiles and recordings stay local.
 - GhostPane tracks CEF releases (which follow Chrome stable roughly every four weeks), because agents visit arbitrary
   sites and security fixes matter.

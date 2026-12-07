@@ -1,13 +1,14 @@
-//! Notifications to the user when the agent hands over (`handoff`): an HTTP POST with a JSON body to a
-//! webhook, so any service can receive them (Home Assistant, ntfy, a Telegram bot, ...).
+//! Notifications to the user when the agent hands over (`handoff`) or a domain waits for approval
+//! (`approval`): an HTTP POST with a JSON body to a webhook, so any service can receive them (Home
+//! Assistant, ntfy, a Telegram bot, ...).
 
 use ghostpane_core::TabId;
 use serde_json::json;
 
 pub struct Notifier {
     pub webhook: String,
-    /// The request body with `{message}`, `{url}` and `{tab}` filled in (JSON-escaped). Default:
-    /// `{"event": "handoff", "message": ..., "url": ..., "tab": ...}`.
+    /// The request body with `{event}`, `{message}`, `{url}` and `{tab}` filled in (JSON-escaped).
+    /// Default: `{"event": ..., "message": ..., "url": ..., "tab": ...}`.
     pub template: Option<String>,
     /// The viewer's address, for the link in the notification (no token: a device that opened the
     /// viewer once with the token keeps it in a cookie).
@@ -15,11 +16,12 @@ pub struct Notifier {
 }
 
 impl Notifier {
-    /// Sends the notification from a thread of its own; failures are logged.
-    pub fn handoff(&self, message: &str, tab: Option<TabId>) {
+    /// Sends the notification from a thread of its own; failures are logged. `event` is `handoff`
+    /// or `approval`.
+    pub fn send(&self, event: &str, message: &str, tab: Option<TabId>) {
         let body = match &self.template {
-            Some(t) => fill(t, message, &self.link, tab),
-            None => json!({ "event": "handoff", "message": message, "url": self.link, "tab": tab }).to_string(),
+            Some(t) => fill(t, event, message, &self.link, tab),
+            None => json!({ "event": event, "message": message, "url": self.link, "tab": tab }).to_string(),
         };
         let webhook = self.webhook.clone();
         std::thread::spawn(move || {
@@ -32,8 +34,9 @@ impl Notifier {
 }
 
 /// Fills the template's placeholders with JSON-escaped values (they sit inside JSON strings).
-fn fill(template: &str, message: &str, url: &str, tab: Option<TabId>) -> String {
+fn fill(template: &str, event: &str, message: &str, url: &str, tab: Option<TabId>) -> String {
     template
+        .replace("{event}", &escaped(event))
         .replace("{message}", &escaped(message))
         .replace("{url}", &escaped(url))
         .replace("{tab}", &tab.map(|t| t.to_string()).unwrap_or_default())
@@ -56,7 +59,7 @@ mod tests {
     #[test]
     fn fills_a_telegram_template() {
         let t = r#"{"chat_id": 42, "text": "GhostPane: {message}\n{url}"}"#;
-        let body = fill(t, "Solve the \"CAPTCHA\"", "http://h:7777/view", Some(3));
+        let body = fill(t, "handoff", "Solve the \"CAPTCHA\"", "http://h:7777/view", Some(3));
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(v["text"], "GhostPane: Solve the \"CAPTCHA\"\nhttp://h:7777/view");
     }
