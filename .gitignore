@@ -16,3 +16,5 @@ target/
 # project-local build tools (cmake, ninja)
 .tools/
 /data/
+# Linux: the binary with the CEF files (README "Building")
+/app/
