@@ -3,14 +3,16 @@
 GhostPane: an agent-first web browser in Rust, Chromium embedded via CEF, headless by default with a live view and
 user takeover on demand. **Read [README.md](README.md) first**: goals, architecture, roadmap.
 
-Status (2026-12-07): M3 done. `ghostpane mcp` serves the browser tools to agents over stdio on macOS arm64 and Linux
+Status (2026-12-07): M4 done. `ghostpane mcp` serves the browser tools to agents over stdio on macOS arm64 and Linux
 x86_64 (also without a display): sessions per profile, tabs, snapshots with references, human-like host input,
 network store, isolated-world eval; end-to-end run in `examples/sofascore/`. M0 benchmark and fingerprint results are
 in `bench/`; Windows is moved to M5. M2 (window UI): native `<select>` popups, an overlay with the agent's pointer,
 clicks and target, a tab strip, the agent's timeline (MCP tools take an optional `reason`), takeover and hand-back,
 and the `handoff` tool. M3: MCP over HTTP (`ghostpane serve`), the remote viewer with takeover, `handoff` without a
 display, webhook notifications, recording and replay (`--record DIR`), domain rules with approval and a request log.
-Next: M4 (packaging and CI).
+M4: CI on macOS and Linux, releases on merge to main (Homebrew cask and formula, `.deb`, tarball; AUR prepared),
+tabs per agent with an idle timeout, the local service (`ghostpane service`, `mcp --shared`), the Claude Code plugin
+and the CEF update workflow. Next: M5 (Windows), after the homelab RAM upgrade.
 
 ## Working with developers
 
@@ -87,6 +89,13 @@ Next: M4 (packaging and CI).
   skipped while unset). A push to main without a new version releases nothing. Running it by hand is a dry run that
   publishes nothing. Change the package steps in the composite actions, not in the workflows, so CI keeps testing
   what is released.
+* CEF updates (`.github/workflows/cef-update.yml`, Mondays and by hand): a newer `cef` crate on crates.io (its build
+  metadata is the CEF version; the Chromium version comes from CEF's build index) is pinned on a new branch
+  `chore/cef-<version>` (Cargo.toml, Cargo.lock, the version line above, the README's CEF major), pushed with the
+  deploy key `CEF_UPDATE_DEPLOY_KEY` (a push with `GITHUB_TOKEN` wouldn't start CI), and announced in an issue with
+  the compare link. A person opens the PR: one opened with `GITHUB_TOKEN` wouldn't start the required `PR source
+  branch` check. An existing branch means nothing to do. Every deploy key may create `v*` tags (the tag ruleset's
+  bypass is per actor type).
 * CI (`.github/workflows/ci.yml`) runs on branch pushes only. macOS runners are scarce (jobs waited 15+ minutes and
   were cancelled "not acquired by Runner"), so macOS is one job (`macOS arm64`: debug app, clippy, tests, then the
   release app and cask); rerun such a job (`gh run rerun ID --failed`). A merge into main is compared with the

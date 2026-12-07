@@ -13,13 +13,14 @@ It doesn't remote-control an installed Chrome. It's its own application, written
 what the agent is doing, you open a pane and watch live: which pages it opens, where it clicks, what it types and why.
 You can take over at any moment and hand control back.
 
-> **Status: M3 done, early.** On macOS and Linux (also without a display server) GhostPane runs as an MCP server for
+> **Status: M4 done, early.** On macOS and Linux (also without a display server) GhostPane runs as an MCP server for
 > agents, over stdio or HTTP: off-screen tabs in persistent profiles, page snapshots with references, trusted
 > human-like input, the page's own JSON responses, isolated-world scripts. A window opens and closes on running
 > sessions without restarting them, and a remote viewer shows the same in any browser: the agent's pointer and
 > clicks, a timeline of its steps, takeover and hand-back, and `handoff` when the agent needs you, with webhook
-> notifications. Runs can be recorded and replayed, and domain rules decide which sites pages may reach. Release
-> builds are next (see [Roadmap](#roadmap)).
+> notifications. Runs can be recorded and replayed, and domain rules decide which sites pages may reach. Releases
+> install through Homebrew, a `.deb` or a tarball; a background service shares one browser between agents, each with
+> its own tabs, and a Claude Code plugin connects Claude to it. Windows is next (see [Roadmap](#roadmap)).
 > See [examples/sofascore](examples/sofascore/) for an agent run end to end.
 
 ## Why
@@ -258,7 +259,7 @@ Planned: a one-shot `fetch` with extraction.
 | **M1** Core and MCP (stdio) ✅ | Sessions, tabs, profiles, input, network store, snapshots with references, action results, in-page fetch. End-to-end example: sofascore player statistics as JSON. |
 | **M2** Window UI ✅ | Show and hide on running sessions, overlay, action timeline, takeover and hand-back. |
 | **M3** Remote viewer and MCP over HTTP ✅ | MCP over HTTP; live view in a browser for headless servers, with takeover and `handoff`; handoff notifications (webhook); recording and replay; domain allow and deny lists with approval for new domains, and a request log. |
-| **M4** Packaging and CI | CI on every push (macOS and Linux). Release binaries of the standard variant on GitHub: macOS through a Homebrew tap (ad-hoc signed), Linux as a `.deb` (sets up Chromium's sandbox), an AUR package (`ghostpane-bin`), a Homebrew formula and a tarball (rpath, `.desktop` file and icon; one package for desktops and servers). Tabs owned by the agent that opened them, with an idle timeout; a local service (`ghostpane service`, launchd or systemd) that agents share, and a Claude Code plugin with a skill. CEF update workflow. |
+| **M4** Packaging and CI ✅ | CI on every push (macOS and Linux). Release binaries of the standard variant on GitHub: macOS through a Homebrew tap (ad-hoc signed), Linux as a `.deb` (sets up Chromium's sandbox), an AUR package (`ghostpane-bin`), a Homebrew formula and a tarball (rpath, `.desktop` file and icon; one package for desktops and servers). Tabs owned by the agent that opened them, with an idle timeout; a local service (`ghostpane service`, launchd or systemd) that agents share, and a Claude Code plugin with a skill. CEF update workflow. |
 | **M5** Windows | The port (CEF start-up, the app folder, display information, the window and takeover), a package with `ghostpane.exe`, and CI on Windows x64. Waits for a Windows test machine. |
 | **M6** Own apt repository | A signed apt repository, so `apt upgrade` brings new versions. |
 | **M7** Codecs build | Patches for a custom CEF with proprietary codecs (Google Chrome client-hint brands, media permissions that prompt instead of deny), a `codecs` build switch in GhostPane, a local build and test against installed Chrome (fingerprint, H.264/AAC playback), and tested build instructions. Never released (codec patent licensing); a Linux build needs a machine with 16 GB or more of RAM. |
@@ -327,6 +328,9 @@ Releases carry the standard variant; each package is 250–350 MB, mostly CEF.
   for that code (building them only when they're gone), with checksums on GitHub Releases, tags the commit
   `v<version>`, and updates the Homebrew tap and the AUR package. The Homebrew recipes' templates are in
   `packaging/homebrew/`.
+- **CEF updates:** every Monday a workflow looks for a newer `cef` crate (CEF follows Chrome stable about every four
+  weeks). When one is out, it pushes a `chore/cef-<version>` branch that pins it (CI tests it) and opens an issue
+  with a link to the pull request, whose checklist covers what needs a Mac: the local tests and the fingerprint.
 
 ### Codecs build (M7, not yet tested)
 
