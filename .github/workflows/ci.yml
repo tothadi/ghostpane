@@ -1,7 +1,7 @@
 name: CI
 
-# Builds GhostPane and runs its tests on every push: Linux x64 (headless, as on a server) and macOS arm64.
-# Pull requests show the checks of their head commit.
+# Builds GhostPane and runs its tests on every push that touches the app: Linux x64 (headless, as on a server) and
+# macOS arm64. Pull requests show the checks of their head commit.
 
 on:
   push:
@@ -18,8 +18,48 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # Docs-only changes (*.md, LICENSE, .gitignore) don't touch the app: the build jobs are skipped then, which counts as
+  # passing for the required checks. A work branch is compared with development as a whole, so a later docs-only
+  # push can't hide an earlier code change; development and main are compared with the previous push.
+  changes:
+    name: Changes
+    runs-on: ubuntu-24.04
+    outputs:
+      app: ${{ steps.diff.outputs.app }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Does this touch the app?
+        id: diff
+        env:
+          BEFORE: ${{ github.event.before }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          case "$GITHUB_REF_NAME" in
+            main|development) base="$BEFORE" ;;
+            *) base=$(git merge-base origin/development HEAD 2>/dev/null || true) ;;
+          esac
+          if [ "$EVENT" != push ] || [ -z "$base" ] || [ "$base" = 0000000000000000000000000000000000000000 ] \
+            || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+            echo "No base to compare with: building."
+            echo "app=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          app=false
+          while IFS= read -r f; do
+            case "$f" in
+              ''|*.md|LICENSE*|.gitignore) ;;
+              *) echo "touches the app: $f"; app=true ;;
+            esac
+          done < <(git diff --name-only "$base" HEAD)
+          echo "app=$app" >> "$GITHUB_OUTPUT"
+
   linux:
     name: Linux x64
+    needs: changes
+    if: needs.changes.outputs.app == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -87,6 +127,8 @@ jobs:
 
   macos:
     name: macOS arm64
+    needs: changes
+    if: needs.changes.outputs.app == 'true'
     runs-on: macos-15
     timeout-minutes: 60
     steps:
