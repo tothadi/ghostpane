@@ -162,9 +162,8 @@ Next: M4 (packaging and CI).
   in SwiftShader's Vulkan), which starved the browser and lost DevTools results. `--enable-unsafe-swiftshader` stays
   off: Chromium may later drop WebGL on SwiftShader without it. No Xvfb needed; `show` answers `err show: no
   display`. With a display (KDE Wayland) the window works. The window's `app_id` / `WM_CLASS` is `ghostpane`
-  and X11 gets the icon from the window. Packaging gaps for M4: the binary needs `rpath $ORIGIN` to find `libcef.so`
-  next to it (tested with `LD_LIBRARY_PATH`), and Wayland shows the icon only from an installed `ghostpane.desktop`
-  (KDE shows a generic "W" otherwise). The release build's frame rate on Linux is still to be measured
+  and X11 gets the icon from the window. Wayland shows the icon only from an installed `ghostpane.desktop` (the `.deb` and the
+  AUR package install it; KDE shows a generic "W" otherwise). The release build's frame rate on Linux is still to be measured
   (47 fps in a debug build in the VM).
 * Linux sandbox: Ubuntu 23.10+ restricts unprivileged user namespaces (AppArmor), so Chromium falls back to the SUID
   helper `chrome-sandbox`, which must be root-owned with mode 4755, else it aborts at start. CI lifts the restriction
@@ -184,9 +183,10 @@ cargo run -p ghostpane-macos-bundle     # builds ghostpane and target/bundle/Gho
 target/bundle/GhostPane.app/Contents/MacOS/ghostpane [--show] URL < commands.txt
 ```
 
-Linux (details in README "Building"): `cargo build -p ghostpane-cli`, copy `target/debug/ghostpane` next to the CEF
-files (`vendor/cef/<version>/cef_linux_x86_64/`, top-level files plus `locales/`) and run it with
-`LD_LIBRARY_PATH` pointing there; without `DISPLAY`/`WAYLAND_DISPLAY` it runs headless.
+Linux (details in README "Building"): `packaging/linux/package.sh [--deb]` builds the release tarball (and `.deb`)
+into `target/package/`: the binary next to the CEF files, found through `rpath $ORIGIN` (`crates/cli/build.rs`);
+`libcef.so` is stripped (1.5 GB with debug info). For quick debug runs, copy `target/debug/ghostpane` into such a
+directory. Without `DISPLAY`/`WAYLAND_DISPLAY` it runs headless.
 
 `ghostpane mcp [--profiles DIR]` serves the browser tools over MCP on stdin/stdout (`crates/mcp`; stdout belongs to
 the protocol, so nothing else may print there). Register it in Claude Code with an absolute profiles directory, e.g.
