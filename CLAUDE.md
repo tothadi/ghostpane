@@ -163,6 +163,10 @@ Next: M4 (packaging and CI).
   next to it (tested with `LD_LIBRARY_PATH`), and Wayland shows the icon only from an installed `ghostpane.desktop`
   (KDE shows a generic "W" otherwise). The release build's frame rate on Linux is still to be measured
   (47 fps in a debug build in the VM).
+* Linux sandbox: Ubuntu 23.10+ restricts unprivileged user namespaces (AppArmor), so Chromium falls back to the SUID
+  helper `chrome-sandbox`, which must be root-owned with mode 4755, else it aborts at start. CI lifts the restriction
+  (`kernel.apparmor_restrict_unprivileged_userns=0`); packages must handle it (SUID helper or an AppArmor profile).
+  Never add `--no-sandbox`.
 * `GHOSTPANE_CHROMIUM_SWITCHES` passes extra Chromium switches for experiments (development only; remote debugging
   and `enable-automation` are refused).
 
