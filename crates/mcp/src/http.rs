@@ -12,6 +12,7 @@ use rmcp::transport::streamable_http_server::session::local::LocalSessionManager
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
 pub struct HttpOptions {
     pub listen: SocketAddr,
@@ -22,6 +23,9 @@ pub struct HttpOptions {
     pub mcp: bool,
     /// More routes on the same server (the viewer), behind the same token.
     pub extra: Option<Router>,
+    /// The host's idle timeout for tabs (`None`: off). An MCP session that sends nothing for longer ends,
+    /// and its tabs close with it; the session outlives the timeout, so the tabs' own timeout decides.
+    pub tab_idle_timeout: Option<Duration>,
 }
 
 /// Binds `opts.listen` and serves in a thread of its own. Returns the bound address once listening.
@@ -64,13 +68,13 @@ fn router(bridge: Bridge, opts: &HttpOptions) -> Router {
     } else {
         StreamableHttpServerConfig::default().with_allowed_hosts(Vec::<String>::new())
     };
-    // Every client gets a clone: they share the per-tab locks, so actions on a tab still take turns.
+    // Every session is a client of its own; they share the per-tab locks, so actions on a tab still
+    // take turns.
     let prototype = Ghostpane::new(bridge);
-    let mcp = StreamableHttpService::new(
-        move || Ok(prototype.clone()),
-        Arc::new(LocalSessionManager::default()),
-        config,
-    );
+    let mut sessions = LocalSessionManager::default();
+    sessions.session_config.keep_alive =
+        Some(opts.tab_idle_timeout.map_or(Duration::from_secs(24 * 3600), |t| t + Duration::from_secs(300)));
+    let mcp = StreamableHttpService::new(move || Ok(prototype.for_new_client()), Arc::new(sessions), config);
     let mut app = if opts.mcp { Router::new().nest_service("/mcp", mcp) } else { Router::new() };
     if let Some(extra) = &opts.extra {
         app = app.merge(extra.clone());

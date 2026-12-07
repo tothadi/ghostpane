@@ -67,18 +67,35 @@ Next: M4 (packaging and CI).
   signs the app ad hoc (`codesign --deep -s -`, no Developer ID) and zips it with `ditto` (keeps the framework's
   symlinks). The Homebrew cask and Linux formula are templates in `packaging/homebrew/`. Apple Silicon only (decided
   2026-12-07): no Intel build, the cask says `depends_on arch: :arm64`.
-* Releases (`.github/workflows/release.yml`): bump `version` in `Cargo.toml` on a work branch, merge to development
-  and then to main, and the developer tags `v<version>` on main. The workflow checks that the tag matches the version
-  and is on main, builds and tests the packages through the same composite actions as CI
-  (`.github/actions/{linux,macos}-package`), publishes a GitHub release with `SHA256SUMS`, and pushes the filled
-  recipes to `tothadi/homebrew-tap` (secret `HOMEBREW_TAP_TOKEN`) and `ghostpane-bin` to the AUR (secret
-  `AUR_SSH_PRIVATE_KEY`; skipped while unset). Running it by hand is a dry run that publishes nothing. Change the
-  package steps in the composite actions, not in the workflows, so CI keeps testing what is released.
+* Releases (`.github/workflows/release.yml`): bump `version` in `Cargo.toml` on a work branch, merge it to
+  development and then development to main (a merge commit, never squash: the branches' histories must stay
+  shared). Nobody tags by hand: on a push to main whose version has no tag yet, the workflow finds the newest
+  successful CI run on development whose code differs only in docs (`.github/scripts/touches-app.sh`) and publishes
+  its packages (CI keeps development's for 30 days), or builds them through the same composite actions as CI
+  (`.github/actions/{linux,macos}-package`) when they're gone. It uploads a draft GitHub release with `SHA256SUMS`,
+  pushes the tag over SSH with a deploy key (secret `RELEASE_DEPLOY_KEY`: only admins and deploy keys may create
+  `v*` tags, and a personal repository's rulesets can't let GitHub Actions bypass them; nobody moves or deletes
+  them), publishes the release, and pushes the filled recipes to
+  `tothadi/homebrew-tap` (secret `HOMEBREW_TAP_TOKEN`) and `ghostpane-bin` to the AUR (secret `AUR_SSH_PRIVATE_KEY`;
+  skipped while unset). A push to main without a new version releases nothing. Running it by hand is a dry run that
+  publishes nothing. Change the package steps in the composite actions, not in the workflows, so CI keeps testing
+  what is released.
+* CI (`.github/workflows/ci.yml`) runs on branch pushes only. macOS runners are scarce (jobs waited 15+ minutes and
+  were cancelled "not acquired by Runner"), so macOS is one job (`macOS arm64`: debug app, clippy, tests, then the
+  release app and cask); rerun such a job (`gh run rerun ID --failed`). A merge into main is compared with the
+  development commit it merges and builds nothing when they match.
 * macOS kills (SIGKILL, exit 137, no output) every new launch of a binary that was overwritten in place while an
   older copy still runs, e.g. an agent's MCP server. The bundler therefore deletes the old `.app` first; after a
   rebuild, reconnect running MCP clients (`/mcp` in Claude Code).
 * MCP actions on one tab take turns (a per-tab lock in the server): agents send tool calls in parallel, and a click
   measured while an earlier click is still closing a dialog lands on the dialog.
+* Tab ownership (`crates/mcp/src/host.rs`): every MCP client (the stdio connection, each HTTP session) has its own
+  `ClientId` on the bridge; `Host` records who opened each tab and when an agent last used it. The server's
+  `ClientGuard` sends `ClientGone` when the last copy of a client's server drops (rmcp ends a session on `DELETE` or
+  after its `keep_alive`), and the client's tabs close. `--tab-idle-timeout` (15 min) closes unused tabs, except while
+  the user has control or a domain is asked; a late call on such a tab says why. rmcp's `keep_alive` is set 5 min
+  above the timeout, so the tab timeout decides, not the session's (rmcp's default of 5 min would close tabs of an
+  agent that thinks for a while).
 * Request contexts (one per profile) initialize asynchronously; `Runtime::open_tab` returns `NOT_READY` until
   `on_request_context_initialized`, and callers retry. Creating a browser on an uninitialized context fails.
 * Page access goes through in-process DevTools calls (`engine::devtools`, `SendDevToolsMessage`, results via a
@@ -226,7 +243,8 @@ that window (`screencapture -l <window id>`), never the whole screen (the develo
 * `bench/local/` is a local smoke test (no network beyond 127.0.0.1); run it after engine changes, and
   `bench/local/mcp_smoke.py` (and `--http`) after changes to the MCP tools (it calls every tool over stdio or HTTP).
   `bench/local/viewer_handoff.py` tests a handoff through the remote viewer and the webhook, and
-  `bench/local/domain_rules.py` the domain rules, approval and request log (run both headless).
+  `bench/local/domain_rules.py` the domain rules, approval and request log, `bench/local/tab_ownership.py` that
+  tabs close with their HTTP session and after the idle timeout (run them headless).
 * `bench/fingerprint/` compares GhostPane's fingerprint with installed Chrome (local only); run it after changes
   that touch what the page can observe.
 * Hit real sites sparingly (a handful of requests, no loops), especially protected ones: getting rate limited or
