@@ -1,0 +1,11 @@
+[package]
+name = "ghostpane-macos-bundle"
+description = "Builds target/bundle/GhostPane.app with the CEF framework and helper apps"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+cef = { workspace = true, features = ["build-util"] }

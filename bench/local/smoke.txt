@@ -1,0 +1,19 @@
+# M0 smoke test against bench/local (no real sites). See bench/local/README.md.
+wait-load
+wait 500
+click 220 60
+type Messi 10
+press enter
+click 120 145
+wait-input
+show
+wait 1500
+hide
+wait 1000
+click 400 60
+type -x
+wait-input
+shot target/smoke.png
+net
+net-get 1
+quit

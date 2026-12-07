@@ -1,0 +1,34 @@
+# Local smoke test
+
+A page that exercises the M0 spike without touching real sites: typing and Enter in an input, a click that
+fetches `data.json`, and a few fingerprint values printed on the page (UA, client-hint brands, `webdriver`,
+visibility, focus, screen, WebGL renderer, `window.chrome`, plugins).
+
+```sh
+python3 -m http.server 8765 --bind 127.0.0.1 --directory bench/local &
+target/bundle/GhostPane.app/Contents/MacOS/ghostpane http://127.0.0.1:8765/ < bench/local/smoke.txt
+```
+
+Expected: `event html id=0` for the page, `event json id=1 ... url=http://127.0.0.1:8765/data.json?q=Messi%2010`, and `target/smoke.png` shows
+`Messi 10-x` in the input plus `enter trusted=true`, `click trusted=true` and `fetched 2 items`.
+
+Selects: `bench/local/select.txt` opens two native `<select>` dropdowns and picks an option in each with the mouse.
+Chromium paints them as popup widgets that GhostPane draws over the page; the second one sticks out past the right
+edge of the view and is moved inside it, so the click must be mapped back. Expected: `target/select-open.png` shows
+the open list under the first select, and the last line is
+`page-data "select s=Chelsea trusted=true | select v=A much longer option label trusted=true"`.
+
+MCP: with the same server running, `python3 bench/local/mcp_smoke.py` starts `ghostpane mcp` and calls every tool
+(open, snapshot, type, click, network list and get, eval, page fetch, screenshot, wait, tabs, close). It ends with
+`MCP smoke test passed`. With `--http` it starts `ghostpane serve` on a free port with a random token instead, checks
+that a request without the token gets 401, and runs the same calls over streamable HTTP.
+
+Remote viewer: `python3 bench/local/viewer_handoff.py` runs `ghostpane serve` with a webhook, lets an agent call
+`handoff`, and plays the user through the viewer's WebSocket (click into the field, type, hand back). It checks the
+handoff's result, the typed text and the notification body, and ends with `viewer handoff test passed`. Run it on a
+machine without a display (Linux, `DISPLAY` unset) for the viewer-only path; with a display the window opens too.
+
+Domain rules: `python3 bench/local/domain_rules.py` uses `localhost` as a second domain next to `127.0.0.1`. It checks
+a denied domain (blocked, the agent told why), approval of a new domain through the viewer (the agent told it waits,
+the webhook notified, "Always" written to the rules file, the page loading afterwards) and the request log's verdicts.
+It ends with `domain rules test passed`; run it headless.

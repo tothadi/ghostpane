@@ -1,0 +1,55 @@
+name: Linux package
+description: >
+  Builds the Linux release packages (tarball and .deb) into target/package/, installs the .deb and runs the local
+  tests against it, as a user would have it: on a stock Ubuntu 24.04, whose user namespace restriction stays on (the
+  package's SUID sandbox helper must cope with it). Used by CI and by the release workflow.
+
+runs:
+  using: composite
+  steps:
+    - name: Build tools
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends cmake ninja-build
+
+    - uses: dtolnay/rust-toolchain@stable
+
+    - uses: Swatinem/rust-cache@v2
+      with:
+        key: release
+
+    - name: CEF version
+      id: cef
+      shell: bash
+      run: echo "version=$(grep -A1 '^name = "cef"$' Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p')" >> "$GITHUB_OUTPUT"
+
+    # The first build downloads the CEF distribution into vendor/cef (see .cargo/config.toml).
+    - uses: actions/cache@v4
+      with:
+        path: vendor/cef
+        key: cef-${{ runner.os }}-${{ runner.arch }}-${{ steps.cef.outputs.version }}
+
+    - name: Package
+      shell: bash
+      run: packaging/linux/package.sh --deb
+
+    - name: Install the .deb
+      shell: bash
+      run: |
+        sudo apt-get install -y ./target/package/ghostpane_*.deb
+        stat -c '%U %a %n' /opt/ghostpane/chrome-sandbox
+        ldd /opt/ghostpane/ghostpane | grep -q 'libcef.so => /opt/ghostpane/libcef.so'
+
+    - name: Tests against the installed package
+      shell: bash
+      env:
+        GHOSTPANE_TEST_LOGS: ${{ runner.temp }}/logs
+        GHOSTPANE_DEBUG: "1"
+      run: |
+        python3 -m http.server 8765 --bind 127.0.0.1 --directory bench/local > /dev/null 2>&1 &
+        sleep 1
+        python3 bench/local/mcp_smoke.py /usr/bin/ghostpane
+        python3 bench/local/mcp_smoke.py --http /usr/bin/ghostpane
+        python3 bench/local/viewer_handoff.py /usr/bin/ghostpane
+        python3 bench/local/domain_rules.py /usr/bin/ghostpane

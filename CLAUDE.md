@@ -1,9 +1,16 @@
 # CLAUDE.md
 
-ghostpane: an agent-first web browser in Rust, Chromium embedded via CEF, headless by default with a live view and
+GhostPane: an agent-first web browser in Rust, Chromium embedded via CEF, headless by default with a live view and
 user takeover on demand. **Read [README.md](README.md) first**: goals, architecture, roadmap.
 
-Status (2026-12-03): nothing implemented; next is M0 (spike + benchmark).
+Status (2026-12-07): M3 done. `ghostpane mcp` serves the browser tools to agents over stdio on macOS arm64 and Linux
+x86_64 (also without a display): sessions per profile, tabs, snapshots with references, human-like host input,
+network store, isolated-world eval; end-to-end run in `examples/sofascore/`. M0 benchmark and fingerprint results are
+in `bench/`; Windows is moved to M5. M2 (window UI): native `<select>` popups, an overlay with the agent's pointer,
+clicks and target, a tab strip, the agent's timeline (MCP tools take an optional `reason`), takeover and hand-back,
+and the `handoff` tool. M3: MCP over HTTP (`ghostpane serve`), the remote viewer with takeover, `handoff` without a
+display, webhook notifications, recording and replay (`--record DIR`), domain rules with approval and a request log.
+Next: M4 (packaging and CI).
 
 ## Working with developers
 
@@ -11,6 +18,10 @@ Status (2026-12-03): nothing implemented; next is M0 (spike + benchmark).
   English.
 * Answer questions first; don't start larger changes until the developer agrees.
 * Commit or push only when asked.
+* Branches: `development` is the default and integration branch, `main` is the release branch; both are protected
+  (no direct pushes, no force-pushes). Work happens on a branch off `development` named `feature/`, `fix/`, `hotfix/`,
+  `chore/`, `docs/`, `refactor/`, `test/` or `ci/` + a short kebab-case name, and reaches `development` through a PR.
+  `main` changes only through a PR from `development`. The `PR source branch` workflow enforces both.
 * No hacks: fix the cause. A site-specific workaround goes into a named, documented site profile, never into the core.
 * Install toolchains and large downloads (Rust targets, CEF distributions, custom CEF builds) inside the project or a
   scratch directory, never system-wide (`rustup` itself excepted).
@@ -35,25 +46,198 @@ Status (2026-12-03): nothing implemented; next is M0 (spike + benchmark).
 
 ## Engine notes and gotchas
 
-* CEF via the `cef` crate (tauri-apps/cef-rs, 158.x on 2026-11-27); it downloads the CEF binary distribution at build
-  time. Pin the version; CEF follows Chrome stable about every four weeks, so bumps are routine.
+* CEF via the `cef` crate (tauri-apps/cef-rs), pinned to `=158.0.0` (CEF 158.0.6, Chromium 158.0.8127.89).
+  `.cargo/config.toml` points `CEF_PATH` at `vendor/cef` (gitignored, exported CEF distribution) so the build doesn't
+  download it; bump the crate and `vendor/cef` together. CEF follows Chrome stable about every four weeks.
+* cef-rs installs **every** callback of a handler you implement; methods you don't override return the Rust zero
+  value, which can differ from CEF's C++ default. Example: `on_before_resource_load` defaults to `RV_CANCEL`, so a
+  `ResourceRequestHandler` without that override aborts every request (`ERR_ABORTED`). Check the zero default of each
+  method on a handler you add.
+* One GhostPane process per profiles root: Chromium's singleton lock (`SingletonLock` -> `host-pid`) makes a second
+  process hand over and exit, printing "Opening in existing browser session" on stdout. `Engine::start` checks the
+  lock and fails with a clear message; give parallel instances (tests, a second agent) their own `--profiles`.
+* MCP mode keeps a duplicate of stdout for the protocol and points fd 1 at stderr before CEF starts, so nothing else
+  (Chromium, subprocesses) can write into the protocol stream.
+* macOS, started through a symlink (Homebrew's `bin/ghostpane`): Chromium takes the app bundle from the path the
+  browser process was started with, and the helpers' sandbox may only read that bundle, so they couldn't load the
+  CEF framework ("file system sandbox blocked open()"). `main` re-execs from the canonical path first
+  (`run_from_bundle`); `load_framework` canonicalizes too.
+* macOS release: `cargo run -p ghostpane-macos-bundle -- --release` builds `target/package/GhostPane.app` (never
+  `target/bundle`, where a development MCP server may run), strips our binaries (the CEF framework comes stripped),
+  signs the app ad hoc (`codesign --deep -s -`, no Developer ID) and zips it with `ditto` (keeps the framework's
+  symlinks). The Homebrew cask and Linux formula are templates in `packaging/homebrew/`. Apple Silicon only (decided
+  2026-12-07): no Intel build, the cask says `depends_on arch: :arm64`.
+* Releases (`.github/workflows/release.yml`): bump `version` in `Cargo.toml` on a work branch, merge to development
+  and then to main, and the developer tags `v<version>` on main. The workflow checks that the tag matches the version
+  and is on main, builds and tests the packages through the same composite actions as CI
+  (`.github/actions/{linux,macos}-package`), publishes a GitHub release with `SHA256SUMS`, and pushes the filled
+  recipes to `tothadi/homebrew-tap` (secret `HOMEBREW_TAP_TOKEN`) and `ghostpane-bin` to the AUR (secret
+  `AUR_SSH_PRIVATE_KEY`; skipped while unset). Running it by hand is a dry run that publishes nothing. Change the
+  package steps in the composite actions, not in the workflows, so CI keeps testing what is released.
+* macOS kills (SIGKILL, exit 137, no output) every new launch of a binary that was overwritten in place while an
+  older copy still runs, e.g. an agent's MCP server. The bundler therefore deletes the old `.app` first; after a
+  rebuild, reconnect running MCP clients (`/mcp` in Claude Code).
+* MCP actions on one tab take turns (a per-tab lock in the server): agents send tool calls in parallel, and a click
+  measured while an earlier click is still closing a dialog lands on the dialog.
+* Request contexts (one per profile) initialize asynchronously; `Runtime::open_tab` returns `NOT_READY` until
+  `on_request_context_initialized`, and callers retry. Creating a browser on an uninitialized context fails.
+* Page access goes through in-process DevTools calls (`engine::devtools`, `SendDevToolsMessage`, results via a
+  message observer): snapshot from `Accessibility.getFullAXTree`, clicks on references via
+  `DOM.scrollIntoViewIfNeeded` + `DOM.getContentQuads` (works for text nodes too) and host mouse events, scripts via
+  `Page.createIsolatedWorld` + `Runtime.evaluate` with that context. Never call `Runtime.enable` (page-visible).
+* Snapshot references also cover visible text: sites make plain `div`s clickable, which the accessibility tree doesn't
+  mark. References are valid until the tab's next snapshot.
+* Mouse paths cross whatever lies between start and target and trigger hover menus on the way (sofascore's top nav
+  opened over the target and swallowed the click). New tabs start the pointer at the viewport centre; an occlusion
+  check before the click (`DOM.getNodeForLocation`) is a possible next step.
 * Network capture: CEF resource request handler + response filter, not the DevTools Network domain.
+  HEAD requests are not captured (no body): sofascore probes every data endpoint with HEAD before the GET, which
+  looked like empty copies of responses in the store.
+  `ResponseFilter::filter` returns `DONE` when no output is pending and `NEED_MORE_DATA` when it is; CEF also calls it
+  with empty input between chunks, so an empty call does not mean end of body. Finalize a capture only in
+  `on_resource_load_complete`, otherwise bodies come out truncated (0 bytes or 64 KB).
 * macOS needs an `.app` bundle with `Chromium Embedded Framework.framework` and helper apps (`ghostpane Helper.app`,
   `… Helper (GPU)`, `(Renderer)`, `(Plugin)`, `(Alerts)`); the same binary is the subprocess entry point on every OS.
-* Fingerprint differences from Chrome to verify in M0 before fixing anything: `navigator.userAgentData` brands (must
-  say "Google Chrome"), UA version/platform, proprietary codecs (prebuilt CEF lacks H.264/AAC; a custom build means
-  hours, ~100 GB disk and patent licensing, so only if the benchmark proves it matters), `window.chrome` shape,
-  plugins/PDF viewer, permissions answers, fonts, WebGL renderer (SwiftShader without GPU is a strong bot signal).
-* Linux servers: unverified whether CEF OSR runs without a display server or needs Xvfb (M0 question).
+* Fingerprint: measure against installed Chrome with `bench/fingerprint/` before and after any change. Fixed: window
+  geometry, screen, languages, frame rate. Still open (2026-12-03): client-hint brands say only "Chromium" (Chrome
+  adds "Google Chrome"); no H.264/AAC/HEVC and no Widevine (prebuilt CEF); no HDR/P3 media queries.
+* Variants (decided 2026-12-03): CI builds and releases the standard variant on prebuilt CEF (Chromium brand, no
+  proprietary codecs). The codecs build (custom CEF with proprietary codecs plus our patches: Chrome brands, media
+  permission check) is documented in the README for users to build themselves, never distributed (codec patent
+  licensing). Claim the Google Chrome brand only in the codecs build: a "Chrome" without H.264 is worse than an honest
+  Chromium. Keep everything that works on prebuilt CEF working there; patches only add to it.
+* WebGL runs on the real GPU (ANGLE Metal on the Mac); SwiftShader without a GPU would be a strong bot signal.
+* Media permissions: CEF's `CheckMediaAccessPermission` always answers "allowed" (libcef `media_access_query.cc`),
+  so `enumerateDevices` would expose every camera, microphone and speaker. The `use-fake-ui-for-media-stream=deny`
+  switch makes Chromium answer "not allowed": devices are hidden like in Chrome, but camera and microphone then read
+  `denied` and `getUserMedia` fails at once (a user who blocked capture). Only a CEF patch gives `prompt` plus hidden
+  devices; that patch belongs to the codecs build.
+* OSR geometry: without `root_screen_rect` CEF reports `outerWidth/Height` equal to the viewport at (0,0), a classic
+  headless signal. `display.rs` reports the real main screen and a virtual Chrome window around the viewport (87 px
+  toolbar). `CefScreenInfo` has no color space, so report depth 24: Chrome pairs depth 30 only with HDR.
+* Locale: CEF defaults to en-US; `Settings.locale` and `accept_language_list` come from the macOS language list,
+  expanded like Chrome (`hu-HU, en-US` → `hu-HU,hu,en-US,en`). `windowless_frame_rate` is 60 (CEF's software OSR
+  maximum; the default 30 shows up in `requestAnimationFrame` timing).
+* Popup widgets (native `<select>` dropdowns, date pickers) paint separately (`PaintElementType::POPUP`, placed by
+  `on_popup_size`). The engine draws them into the tab's frame, so the window and screenshots show them. A popup
+  that sticks out of the view is moved inside it, like cefclient does; mouse events over it are shifted back to where
+  Chromium placed it (`PageState::to_widget`, applied in `Step::send`). Send all mouse input through `Step::send`.
+* The overlay (`crates/ui/src/overlay.rs`) is drawn with egui into the window only, never into the page or the
+  screenshots. Its data is `AgentMarks` per tab in core: the runtime records the agent's scheduled mouse steps and
+  the target box of reference clicks; the user's own input is not marked. egui asserts that every
+  `TexturesDelta` is applied: clear it after uploading, or the process panics.
+* Window layout: tab strip on top (`TOP_BAR`), timeline on the right (`TIMELINE_WIDTH`), the page in the rest
+  (`View::page_rect`, CSS pixels). The tab's viewport follows the page rectangle, not the window, and the user's
+  mouse is mapped into it; events go to egui first and reach the page only when they are over it.
+* The timeline lives in core (`Runtime::begin_action` / `end_action`); the MCP server opens one entry per tool call
+  (`Ghostpane::begin` / `end`), and references are named from the last snapshot (`Runtime::ref_label`).
+* Event loop (`crates/cli/src/driver.rs`): with a display, winit runs the loop (`run_app_on_demand`) and wakes the
+  app every 8 ms. On macOS CEF's work runs from an `NSTimer` in the common run-loop modes, never between winit pumps:
+  `CefDoMessageLoopWork` dequeues native events and dispatches them to our window, and winit drops events that
+  arrive while its handler isn't installed (with `pump_app_events` that lost mouse presses and releases). The event
+  loop must outlive `Engine::shutdown`, which still dispatches native events (without winit's delegate: abort).
+* egui-winit answers `RedrawRequested` with `repaint: true`; don't pass it to egui, or the window redraws forever.
+* Control (`Runtime::control`): the user's click, wheel or key on the page in the window takes over
+  (`user_takes_control`); the agent's queued input is cancelled (pressed buttons and keys are released) and core
+  refuses agent input and navigation (`USER_IN_CONTROL`) until `hand_back` (the button, closing the window, `hide`,
+  or a handoff timing out). The MCP action tools wait for control up to a minute (`agent_turn`); `handoff` hands
+  over with a message and waits. Mouse moves alone don't take over.
+* Remote viewer (`crates/viewer`): `/view` is one embedded page (`view.html`, no build step), `/view/ws` streams
+  JSON state, the timeline and JPEG frames. The main thread only publishes (`Publisher::publish`, copies into
+  `tokio::watch` channels, nothing while nobody watches, frames at most every 90 ms); scaling and JPEG encoding run on
+  the server thread. Overlay and timeline are drawn by the page from the same data as the native window.
+* Viewer input: the page sends pointer, wheel, key and text events (CSS pixels of the tab) over the WebSocket; the
+  main thread takes them from `Publisher::events` and applies them like the window's input (`send_user_step`,
+  `user_takes_control`). Touch: a tap clicks, a drag scrolls. Wheel `dy` arrives in browser terms (down positive) and
+  is negated for CEF. Without a display, `handoff` needs the viewer (`serve` or `mcp --viewer`).
+* Recording (`crates/viewer/src/record.rs`): one directory per run (`meta.json`, `actions.jsonl`, `network.jsonl`,
+  `frames/<ms>-t<tab>.jpg`). The main thread copies frames into a bounded queue (8) and skips a frame when it's
+  full; a writer thread encodes and writes. Frames don't carry the overlay. The replay routes accept only names and
+  frame files the recorder makes (`valid_name`, `valid_frame`), so paths can't leave the recordings directory.
+* Domain rules (`engine::policy`): `on_before_resource_load` asks `Policy::check` on the IO thread (browser requests
+  in `GpResourceRequestHandler`, browserless ones such as service workers through the request context's handler).
+  Asked requests return `RV_CONTINUE_ASYNC` and keep their `Callback` until `Policy::decide` or `expire` (2 min) on
+  the main thread. Deny wins over allow, then this run's answers; only http(s)/ws(s) hosts are checked. The policy
+  must be set on the runtime (`set_policy`) before the first session: contexts and browsers take it at creation.
+  Requests are logged at completion (refused ones when refused).
+* HTTP auth: bearer header, `ghostpane_token` cookie or `?token=`; a query token gets the cookie set (HttpOnly,
+  SameSite=Strict, 30 days) when the token is cookie-safe, so notification links can leave the token out.
+* SIGTERM and Ctrl-C reach Chromium's own handler too (tokio chains to it), which ends the process after a clean
+  shutdown: code after `driver::run` doesn't run then. `ghostpane-serve.json` (for `ghostpane view`) can therefore be
+  stale; `view` checks that the address answers.
+* macOS ignores `activateIgnoringOtherApps` since macOS 14: on `show` the window calls `NSApp.activate()` and
+  `orderFrontRegardless`, which brings it in front of the app the user works in.
+* Software OSR (`on_paint`, BGRA buffer) is used for now: frames don't depend on a window or GPU device. Page WebGL
+  still runs on the real GPU (ANGLE Metal on the Mac). OSR's default background is transparent (alpha 0), so
+  `BrowserSettings.background_color` is set to opaque white like Chrome; PNG viewers hide this bug, the window doesn't.
+* Linux (verified 2026-12-04 on CachyOS x86_64, NVIDIA A4000): without `DISPLAY`/`WAYLAND_DISPLAY` CEF fails to
+  start ("Missing X server"), and so does winit's event loop. GhostPane then switches to `ozone-platform=headless`. With a GPU
+  (a `/dev/dri/renderD*` node) ANGLE runs on Vulkan (`use-angle=vulkan`, `enable-features=Vulkan`) and WebGL reports
+  the real GPU; without one (servers, CI) on SwiftShader (`use-angle=swiftshader`; WebGL reports SwiftShader, a strong
+  bot signal). ANGLE-on-Vulkan without a GPU made the GPU process fail to start in a loop (missing `VK_KHR_surface`
+  in SwiftShader's Vulkan), which starved the browser and lost DevTools results. `--enable-unsafe-swiftshader` stays
+  off: Chromium may later drop WebGL on SwiftShader without it. No Xvfb needed; `show` answers `err show: no
+  display`. With a display (KDE Wayland) the window works. The window's `app_id` / `WM_CLASS` is `ghostpane`
+  and X11 gets the icon from the window. Wayland shows the icon only from an installed `ghostpane.desktop` (the `.deb` and the
+  AUR package install it; KDE shows a generic "W" otherwise). The release build's frame rate on Linux is still to be measured
+  (47 fps in a debug build in the VM).
+* Linux sandbox: Ubuntu 23.10+ restricts unprivileged user namespaces (AppArmor), so Chromium falls back to the SUID
+  helper `chrome-sandbox`, which must be root-owned with mode 4755, else it aborts at start. CI lifts the restriction
+  (`kernel.apparmor_restrict_unprivileged_userns=0`); packages must handle it (SUID helper or an AppArmor profile).
+  Never add `--no-sandbox`.
+* `GHOSTPANE_CHROMIUM_SWITCHES` passes extra Chromium switches for experiments (development only; remote debugging
+  and `enable-automation` are refused).
+
+## Building and running
+
+macOS:
+
+```sh
+source ~/.cargo/env
+export PATH="$PWD/.tools/bin:$PATH"     # cmake + ninja (project venv) for the CEF wrapper build
+cargo run -p ghostpane-macos-bundle     # builds ghostpane and target/bundle/GhostPane.app
+target/bundle/GhostPane.app/Contents/MacOS/ghostpane [--show] URL < commands.txt
+```
+
+Linux (details in README "Building"): `packaging/linux/package.sh [--deb]` builds the release tarball (and `.deb`)
+into `target/package/`: the binary next to the CEF files, found through `rpath $ORIGIN` (`crates/cli/build.rs`);
+`libcef.so` is stripped (1.5 GB with debug info). For quick debug runs, copy `target/debug/ghostpane` into such a
+directory. Without `DISPLAY`/`WAYLAND_DISPLAY` it runs headless.
+
+`ghostpane mcp [--profiles DIR]` serves the browser tools over MCP on stdin/stdout (`crates/mcp`; stdout belongs to
+the protocol, so nothing else may print there). Register it in Claude Code with an absolute profiles directory, e.g.
+`claude mcp add ghostpane -- $PWD/target/bundle/GhostPane.app/Contents/MacOS/ghostpane mcp --profiles $PWD/profiles`.
+`ghostpane serve [--listen ADDR] [--token-file PATH]` serves the same tools over streamable HTTP
+(`crates/mcp/src/http.rs`, axum + rmcp); a token is required off loopback, and on loopback rmcp's `Host` check stays
+on (DNS rebinding). `bench/local/mcp_smoke.py --http` tests it. Without arguments, GhostPane reads development
+commands from stdin instead.
+
+The binary only runs from the bundle (it loads the framework relative to itself). Commands come one per line on stdin
+(`ghostpane --help`) and act on the active tab (`tab-new`, `tab ID`, `tabs`, `tab-close`; `snapshot [PATH]`,
+`click-ref eN`, `type-ref eN TEXT`, `eval EXPR` in an isolated world); results and events go to
+stdout as `ok …`, `err …`, `event …` lines (load events carry `tab=N`, captures `id=N` in the session's store).
+`GHOSTPANE_CEF_LOG=1`
+enables Chromium logging to stderr, `GHOSTPANE_DEBUG=1` traces DevTools calls (sent, answered, expired). The
+`bench/local` scripts write GhostPane's stderr into `$GHOSTPANE_TEST_LOGS` when set; CI uploads them when a job fails. Verify page rendering with `shot PATH`; to check the window itself, capture only
+that window (`screencapture -l <window id>`), never the whole screen (the developer's other apps are on it).
 
 ## Testing
 
+* `bench/local/` is a local smoke test (no network beyond 127.0.0.1); run it after engine changes, and
+  `bench/local/mcp_smoke.py` (and `--http`) after changes to the MCP tools (it calls every tool over stdio or HTTP).
+  `bench/local/viewer_handoff.py` tests a handoff through the remote viewer and the webhook, and
+  `bench/local/domain_rules.py` the domain rules, approval and request log (run both headless).
+* `bench/fingerprint/` compares GhostPane's fingerprint with installed Chrome (local only); run it after changes
+  that touch what the page can observe.
 * Hit real sites sparingly (a handful of requests, no loops), especially protected ones: getting rate limited or
   flagged spoils the benchmark.
 * Benchmark baseline is the installed Google Chrome; results go into `bench/README.md` as a table.
-* Never use anyone's personal browser profile; ghostpane profiles live under `profiles/` (gitignored).
+* Never use anyone's personal browser profile; GhostPane profiles live under `profiles/` (gitignored).
+* `profiles/` is CEF's root cache directory, like Chrome's "User Data": each session's profile is a request context in
+  `profiles/<name>`, the global context uses `profiles/default`. Profiles created before 2026-12-04 kept their data in
+  `profiles/<name>/Default/` and start empty under the new layout (sites ask for consent again).
 
-## Layout (planned)
+## Layout (`engine`, `core`, `mcp`, `ui`, `viewer` and `cli` exist)
 
 ```
 crates/engine/     CEF integration: app, browser hosts, OSR, input, request/response handlers, devtools calls
@@ -62,7 +246,7 @@ crates/ui/         native window: page view, overlay, panels (winit, wgpu, egui)
 crates/viewer/     remote live view (axum + WebSocket) and its small web UI
 crates/mcp/        MCP server (stdio + HTTP, `rmcp`)
 crates/cli/        `ghostpane` binary (also the CEF subprocess entry point)
-packaging/         per-OS bundling scripts
+packaging/         per-OS bundling (`macos-bundle`: .app with CEF framework and helpers)
 bench/             bot-protection / SPA benchmark: site list, runner, results
 examples/          e.g. sofascore player stats for one match
 ```

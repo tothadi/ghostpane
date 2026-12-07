@@ -1,0 +1,18 @@
+# Native <select> popups (drawn by GhostPane over the page). See bench/local/README.md.
+wait-load
+wait 500
+click 330 145
+wait-input
+wait 500
+shot target/select-open.png
+click 302 247
+wait-input
+wait 500
+click 1230 314
+wait-input
+wait 500
+click 1080 372
+wait-input
+wait 500
+eval document.getElementById('log').textContent.split('\n').filter(l => l.startsWith('select')).join(' | ')
+quit

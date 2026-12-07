@@ -9,6 +9,12 @@ profiles/
 downloads/
 recordings/
 bench/results/raw/
-# Rust build output, CEF binary distributions and custom builds
+# Rust build output
 target/
-vendor/cef/
+# CEF binary distributions (incl. download/extract temp files) and custom builds
+/vendor/
+# project-local build tools (cmake, ninja)
+.tools/
+/data/
+# Linux: the binary with the CEF files (README "Building")
+/app/

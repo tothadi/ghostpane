@@ -1,0 +1,71 @@
+name: macOS package
+description: >
+  Builds the release app and its zip into target/package/, installs it through the Homebrew cask from a local tap
+  (the zip as a file:// URL) and runs the local tests against it as a user would: the `ghostpane` symlink on the
+  PATH, the quarantine cleared. Used by CI and by the release workflow.
+
+runs:
+  using: composite
+  steps:
+    - name: Build tools
+      shell: bash
+      run: brew install ninja
+
+    - uses: dtolnay/rust-toolchain@stable
+
+    - uses: Swatinem/rust-cache@v2
+      with:
+        key: release
+
+    - name: CEF version
+      id: cef
+      shell: bash
+      run: echo "version=$(grep -A1 '^name = "cef"$' Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p')" >> "$GITHUB_OUTPUT"
+
+    - uses: actions/cache@v4
+      with:
+        path: vendor/cef
+        key: cef-${{ runner.os }}-${{ runner.arch }}-${{ steps.cef.outputs.version }}
+
+    - name: Release app and zip
+      shell: bash
+      run: cargo run -p ghostpane-macos-bundle -- --release
+
+    # A current Homebrew, as users get it (brew updates itself before an install): the cask uses Homebrew 7's
+    # postflight_steps.
+    - name: Install with the cask (local tap)
+      shell: bash
+      run: |
+        brew update --quiet
+        brew --version
+        zip=$(ls target/package/ghostpane-*-macos-arm64.zip)
+        version=$(basename "$zip" | sed 's/^ghostpane-\(.*\)-macos-arm64.zip$/\1/')
+        sha=$(shasum -a 256 "$zip" | cut -d' ' -f1)
+        tap="$RUNNER_TEMP/tap"
+        mkdir -p "$tap/Casks"
+        sed -e "s|@VERSION@|$version|" -e "s|@SHA256_MACOS_ARM64@|$sha|" \
+          -e "s|https://github.com/tothadi/ghostpane/releases/download/v#{version}/|file://$PWD/target/package/|" \
+          packaging/homebrew/ghostpane.cask.rb > "$tap/Casks/ghostpane.rb"
+        git -C "$tap" init -q
+        git -C "$tap" add .
+        git -C "$tap" -c user.name=ci -c user.email=ci@example.com commit -qm cask
+        brew tap ghostpane-ci/tap "$tap"
+        brew install --cask ghostpane-ci/tap/ghostpane
+        ls -l "$(which ghostpane)"
+        if xattr -p com.apple.quarantine /Applications/GhostPane.app 2>/dev/null; then
+          echo "::error::the quarantine is still set"; exit 1
+        fi
+
+    - name: Tests against the installed app
+      shell: bash
+      env:
+        GHOSTPANE_TEST_LOGS: ${{ runner.temp }}/logs
+        GHOSTPANE_DEBUG: "1"
+      run: |
+        B=$(which ghostpane)
+        python3 -m http.server 8765 --bind 127.0.0.1 --directory bench/local > /dev/null 2>&1 &
+        sleep 1
+        python3 bench/local/mcp_smoke.py "$B"
+        python3 bench/local/mcp_smoke.py --http "$B"
+        python3 bench/local/viewer_handoff.py "$B"
+        python3 bench/local/domain_rules.py "$B"

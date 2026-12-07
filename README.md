@@ -1,13 +1,26 @@
-# ghostpane
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/mark-dark.svg">
+    <img src="assets/brand/mark-light.svg" alt="" width="96">
+  </picture>
+</p>
 
-**A web browser built for AI agents.** ghostpane is a standalone browser whose primary user is an agent, not a person.
+# GhostPane
+
+**A web browser built for AI agents.** GhostPane is a standalone browser whose primary user is an agent, not a person.
 It doesn't remote-control an installed Chrome. It's its own application, written in Rust on top of the Chromium engine
 (via [CEF](https://bitbucket.org/chromiumembedded/cef)). By default it runs without a window. When you want to see
 what the agent is doing, you open a pane and watch live: which pages it opens, where it clicks, what it types and why.
 You can take over at any moment and hand control back.
 
-> **Status: concept.** Nothing is implemented yet. This README describes what ghostpane is meant to become. The first
-> milestone is a technical spike and a benchmark (see [Roadmap](#roadmap)).
+> **Status: M3 done, early.** On macOS and Linux (also without a display server) GhostPane runs as an MCP server for
+> agents, over stdio or HTTP: off-screen tabs in persistent profiles, page snapshots with references, trusted
+> human-like input, the page's own JSON responses, isolated-world scripts. A window opens and closes on running
+> sessions without restarting them, and a remote viewer shows the same in any browser: the agent's pointer and
+> clicks, a timeline of its steps, takeover and hand-back, and `handoff` when the agent needs you, with webhook
+> notifications. Runs can be recorded and replayed, and domain rules decide which sites pages may reach. Release
+> builds are next (see [Roadmap](#roadmap)).
+> See [examples/sofascore](examples/sofascore/) for an agent run end to end.
 
 ## Why
 
@@ -19,7 +32,7 @@ Agents that browse today either fetch raw HTML or drive a regular browser throug
   debugging port, leaves fingerprints that bot protection looks for, and needs a restart to switch between headless
   and visible mode.
 
-ghostpane starts from the other end: a browser designed around an agent API, with live view and human takeover built
+GhostPane starts from the other end: a browser designed around an agent API, with live view and human takeover built
 in.
 
 ## Planned features
@@ -36,11 +49,11 @@ in.
 - **JavaScript-heavy sites.** SPAs, lazy loading, infinite scroll, data loaded on click, consent dialogs. Example
   target: a player's statistics for a given match on sofascore.com, which a plain HTTP fetch can't get.
 - **Bot-protected sites.** Cloudflare (including Turnstile), DataDome, Akamai, PerimeterX and similar should not block
-  normal browsing. When a site insists on a human check, ghostpane hands over to the user instead of trying to defeat
+  normal browsing. When a site insists on a human check, GhostPane hands over to the user instead of trying to defeat
   it.
 - **MCP built in.** The Model Context Protocol over stdio for local agents (Claude Code and similar) and over HTTP for
   remote ones. A CLI and a Rust API share the same core.
-- **Cross-platform.** macOS (Apple Silicon and Intel), Linux (x64, arm64) and Windows (x64) from one codebase.
+- **Cross-platform.** macOS (Apple Silicon), Linux (x64) and Windows (x64, M5) from one codebase.
 
 ## Background: what gets through bot protection
 
@@ -54,34 +67,44 @@ eBay, money.hu):
 | Installed Chrome over raw CDP, own profile, **visible window, macOS** | **6/6**, 6–9 s per page |
 | The same in Chrome's headless mode (macOS and Linux, user agent fixed) | 2–3/6 depending on OS; Cloudflare Turnstile failed everywhere |
 
-Two conclusions shaped ghostpane:
+Two conclusions shaped GhostPane:
 
 1. **A real Chromium engine is required.** Modern sites need the whole web platform (DOM, hundreds of Web APIs, CSS
    layout, rendering), and bot protection fingerprints exactly the details a new engine gets wrong: TLS and HTTP/2
-   fingerprints, JavaScript engine quirks, canvas and WebGL output. That's why ghostpane doesn't write its own engine.
+   fingerprints, JavaScript engine quirks, canvas and WebGL output. That's why GhostPane doesn't write its own engine.
    Agent browsers on the market (Atlas, Comet, Browserbase) are Chromium-based too.
-2. **Chrome's headless mode is what gets caught.** ghostpane uses CEF's off-screen rendering instead: a normal browser
-   that paints into a buffer ghostpane controls, so most headless tells should disappear. The first milestone tests
+2. **Chrome's headless mode is what gets caught.** GhostPane uses CEF's off-screen rendering instead: a normal browser
+   that paints into a buffer GhostPane controls, so most headless tells should disappear. The first milestone tests
    this.
 
 ## How it works
 
-```
-                    ┌──────────────────────── ghostpane (Rust, browser process) ────────────────────────┐
- agent ──MCP──────► │ agent API ─► session/tab manager ─► CEF browser host (off-screen rendering)       │
- (stdio / HTTP)     │                 │   input: host mouse and keyboard events (trusted)               │
-                    │                 │   paint: frames ─► window view / remote viewer / recording      │
-                    │                 │   network: request/response handlers ─► network store          │
-                    │                 │   page: in-process DevTools calls + isolated script ─► snapshot │
-                    │  window (winit + wgpu): page texture + overlay + egui panels (timeline, tabs)     │
-                    │  remote viewer (axum, WebSocket frames) ◄── user's browser                        │
-                    └───────────────────────────────────────────────────────────────────────────────────┘
-                       CEF subprocesses: renderer, GPU, network, utility
+```mermaid
+flowchart LR
+    agent["Agent<br>MCP over stdio or HTTP"]
+    user["User's browser"]
+
+    subgraph gp["GhostPane: Rust, browser process"]
+        api["Agent API"] --> sessions["Sessions and tabs"] --> host["CEF browser host<br>off-screen rendering"]
+        sessions -- "agent actions" --> input["Input<br>host mouse and keyboard events"]
+        input -- trusted events --> host
+        host -- frames --> window["Window<br>winit + wgpu: page, overlay, panels"]
+        host -- frames --> viewer["Remote viewer<br>axum, WebSocket"]
+        host -- frames --> recording["Recording"]
+        host -- "request and response handlers" --> netstore["Network store"]
+        host -- "in-process DevTools calls,<br>isolated-world script" --> snapshot["Snapshot with references"]
+        window -. takeover .-> input
+        viewer -. takeover .-> input
+    end
+
+    agent --> api
+    viewer <--> user
+    host --- cef["CEF subprocesses<br>renderer, GPU, network, utility"]
 ```
 
 **Rendering.** Every page renders off-screen, always. Headless means no window is created; *show* opens a native
 window that presents the same frames, *hide* closes it. The overlay (agent cursor, click ripple, target box) is drawn
-by ghostpane on top of the page, never injected into the page.
+by GhostPane on top of the page, never injected into the page.
 
 **Input.** Agent actions go through the same input pipeline as a real user's, so pages see trusted events. On
 protected sites, input is human-like: mouse paths with timing, per-key typing delays. During takeover the user's input
@@ -89,7 +112,7 @@ travels the same way and the agent pauses.
 
 **Getting data out**, in order of preference:
 
-1. **Network store.** SPAs load their data as JSON. ghostpane records the page's own responses and lets the agent query
+1. **Network store.** SPAs load their data as JSON. GhostPane records the page's own responses and lets the agent query
    them by URL pattern and JSON path.
 2. **In-page fetch.** A `fetch()` from the page's origin, with the browser's cookies and network fingerprint, to call a
    site's JSON API directly once the page has loaded.
@@ -102,60 +125,197 @@ consent dialogs; capture downloads.
 
 **Looking like Chrome.** CEF is Chromium, but not branded Google Chrome, and the differences are fingerprinting
 signals: client-hint brands, missing proprietary codecs in prebuilt CEF, the `window.chrome` object, a software WebGL
-renderer on machines without a GPU. The benchmark measures which ones matter and ghostpane fixes those; the network
+renderer on machines without a GPU. The benchmark measures which ones matter and GhostPane fixes those; the network
 fingerprint already matches Chrome of the same version.
+
+Two of these, the brands and the codecs, need a custom CEF build, and they go together: a browser that says
+"Google Chrome" but can't play H.264 doesn't exist, so it stands out more than an honest Chromium. GhostPane therefore
+comes in two variants:
+
+- **Standard** (released binaries): prebuilt CEF, reports itself as Chromium, no H.264, AAC or HEVC.
+- **Codecs build** (build it yourself): a CEF built with proprietary codecs plus GhostPane's patches, so it reports
+  Google Chrome like the real thing. Not released as a binary because of codec patent licensing.
 
 **Agent interface.** MCP tools, roughly: `open`, `snapshot`, `click`, `type`, `press`, `select`, `scroll`, `wait_for`,
 `extract`, `network_list`, `network_get`, `page_fetch`, `screenshot`, `eval`, `tabs`, `show`, `hide`, `handoff`,
 `close`. Every action takes an optional `reason`, shown in the live view's timeline.
 
-## Usage (planned)
+## Usage
+
+Install a release (see [Releases](#releases-m4)) or build from source (see [Building](#building)), then register
+the MCP server with your agent, e.g. Claude Code:
 
 ```sh
-# Open a page and watch it
-ghostpane open https://example.com --show
-
-# Attach a window to a running headless session
-ghostpane show <session>
-
-# One-shot fetch with extraction
-ghostpane fetch https://example.com --extract "h1"
-
-# Run as an MCP server over stdio
-ghostpane mcp
+claude mcp add ghostpane -- ghostpane mcp --profiles ~/.ghostpane/profiles
+# a build from source, for this project only:
+claude mcp add --scope local ghostpane -- \
+  "$PWD/target/bundle/GhostPane.app/Contents/MacOS/ghostpane" mcp --profiles "$PWD/profiles"
 ```
+
+`ghostpane mcp [--show] [--profile NAME] [--profiles DIR]` serves the tools over stdio: `open`, `goto`, `snapshot`,
+`click`, `type`, `press`, `scroll`, `wait_for`, `network_list`, `network_get`, `page_fetch`, `eval`, `screenshot`,
+`tabs`, `close`, `show`, `hide`, `handoff`. Profiles (cookies, storage) persist in the profiles directory; one GhostPane process
+per directory.
+
+Actions take an optional `reason` ("Decline cookies"). The window (`show`) has the open tabs on top and the agent's
+timeline on the right: each step with its reason, the element it acted on and whether it failed. Over the page, the
+agent's pointer, its clicks and the element it aims at are drawn by GhostPane, never into the page.
+
+Clicking, scrolling or typing on the page in the window takes over: the agent's actions wait (up to a minute) until
+you press "Hand back to agent" or close the window; reading tools keep working. With `handoff` the agent asks you for
+a step only you can do, such as a CAPTCHA or a login code: the window opens with its message, and the call returns
+when you hand back.
+
+For remote agents, `ghostpane serve` serves the same tools over streamable HTTP at `http://ADDR/mcp` (default
+`127.0.0.1:7777`) until Ctrl-C. Clients send `Authorization: Bearer TOKEN`, with the token from `--token-file` or
+`$GHOSTPANE_TOKEN`; it is required unless the address is a loopback address:
+
+```sh
+GHOSTPANE_TOKEN=... ghostpane serve --listen 0.0.0.0:7777 --profiles /srv/ghostpane/profiles
+claude mcp add --transport http ghostpane http://server:7777/mcp --header "Authorization: Bearer ..."
+```
+
+The same server has a **remote viewer** at `http://ADDR/view` (with `?token=TOKEN` when a token is set): the live
+page, the open tabs, the agent's pointer, clicks and target, and its timeline, in any browser, also on a phone.
+`ghostpane view [--profiles DIR]` opens it for the `serve` running on that profiles directory, and
+`ghostpane mcp --viewer ADDR` adds it to the stdio server. In the viewer you can take over like in the window (click,
+tap, scroll, type) and hand back; on a server without a display, `handoff` works through it. A link opened once
+with `?token=` leaves a cookie, so later links without the token work on that device.
+
+On `handoff`, GhostPane can notify you: it POSTs JSON to `--notify-webhook` (`event`, `message`, `url`, `tab`), or
+the `--notify-template` body with `{message}`, `{url}` and `{tab}` filled in. `--public-url` is the viewer's address
+as your devices reach it. A Telegram bot, for example:
+
+```sh
+ghostpane serve --listen 0.0.0.0:7777 --public-url http://ghostpane.lan:7777 \
+  --notify-webhook "https://api.telegram.org/bot$BOT_TOKEN/sendMessage" \
+  --notify-template '{"chat_id": 123456789, "text": "GhostPane: {message}\n{url}"}'
+```
+
+Without `mcp` or `serve`, GhostPane reads line commands from stdin, for development and scripts
+(`ghostpane --help`).
+
+`--record DIR` (for `serve` and `mcp`) records each run into a new directory under `DIR`: the agent's steps with
+their reasons and outcomes, each tab's page whenever it changes (JPEG, at most twice a second) and the captured
+responses (without bodies). The viewer lists them at `/recordings` and replays them: a timeline to scrub, every step
+marked on it, one click to jump to the page as it was after a step. Recordings stay on the machine.
+
+**Domain rules** decide which sites the pages may reach (for `serve` and `mcp`):
+
+- `--deny DOMAIN` blocks a domain and its subdomains; `--allow DOMAIN` makes the allowed domains the only ones that
+  load. Deny wins over allow.
+- `--approve-new` asks you about any other domain: the window (it opens for the question) and the viewer show
+  "Allow requests to example.com?" with Allow, Always and Deny, and the webhook gets an `approval` event. The page's
+  requests wait up to 2 minutes for the answer, then count as denied. The agent sees blocked and waiting domains in
+  its action results.
+- `--domain-rules FILE` keeps the lists in a JSON file (`{"allow": [...], "deny": [...]}`) and records Always answers.
+- `--request-log FILE` logs every request as a JSON line (time, tab, method, type, host, URL, verdict, status); with
+  `--record` the log goes into the recording by default.
+
+Workers' requests are checked too; only http(s) and ws(s) are, never `data:` or `blob:` URLs.
+
+Planned: a one-shot `fetch` with extraction.
 
 ## Roadmap
 
 | Milestone | Scope |
 |---|---|
-| **M0** Spike and benchmark | Minimal Rust and CEF app on macOS: load a page, show it in a window, click and type, capture a JSON response. Benchmark against JavaScript-heavy and bot-protected sites (the six above, sofascore, Cloudflare and DataDome pages), hidden and shown, compared with stock Chrome; fingerprint checks; Linux and Windows. Decides whether a custom CEF build is needed. |
-| **M1** Core and MCP (stdio) | Sessions, tabs, profiles, input, network store, snapshots with references, action results, in-page fetch. End-to-end example: sofascore player statistics as JSON. |
-| **M2** Window UI | Show and hide on running sessions, overlay, action timeline, takeover and hand-back. |
-| **M3** Remote viewer and MCP over HTTP | Live view for headless servers, recording and replay, handoff notifications. |
-| **M4** Packaging and CI | Builds for all three platforms, signed macOS bundle, Linux server variant, CEF update workflow. |
+| **M0** Spike and benchmark ✅ | Minimal Rust and CEF app on macOS: load a page, show it in a window, click and type, capture a JSON response. Benchmark against JavaScript-heavy and bot-protected sites (the six above, sofascore, Cloudflare and DataDome pages), hidden and shown, compared with stock Chrome; fingerprint checks; Linux (headless and with a window). Decides whether a custom CEF build is needed. |
+| **M1** Core and MCP (stdio) ✅ | Sessions, tabs, profiles, input, network store, snapshots with references, action results, in-page fetch. End-to-end example: sofascore player statistics as JSON. |
+| **M2** Window UI ✅ | Show and hide on running sessions, overlay, action timeline, takeover and hand-back. |
+| **M3** Remote viewer and MCP over HTTP ✅ | MCP over HTTP; live view in a browser for headless servers, with takeover and `handoff`; handoff notifications (webhook); recording and replay; domain allow and deny lists with approval for new domains, and a request log. |
+| **M4** Packaging and CI | CI on every push (macOS and Linux). Release binaries of the standard variant on GitHub: macOS through a Homebrew tap (ad-hoc signed), Linux as a `.deb` (sets up Chromium's sandbox), an AUR package (`ghostpane-bin`), a Homebrew formula and a tarball (rpath, `.desktop` file and icon; one package for desktops and servers). CEF update workflow. |
+| **M5** Windows | The port (CEF start-up, the app folder, display information, the window and takeover), a package with `ghostpane.exe`, and CI on Windows x64. Waits for a Windows test machine. |
+| **M6** Own apt repository | A signed apt repository, so `apt upgrade` brings new versions. |
+| **M7** Codecs build | Patches for a custom CEF with proprietary codecs (Google Chrome client-hint brands, media permissions that prompt instead of deny), a `codecs` build switch in GhostPane, a local build and test against installed Chrome (fingerprint, H.264/AAC playback), and tested build instructions. Never released (codec patent licensing); a Linux build needs a machine with 16 GB or more of RAM. |
 
 ## Building
 
-Not buildable yet. The plan:
+GhostPane builds on macOS (Apple Silicon) and Linux (x86_64); Windows comes with M5. Both platforms are built and
+tested on every change.
 
-- A stable Rust toolchain via `rustup`; the CEF binary distribution is downloaded at build time by the
-  [`cef`](https://crates.io/crates/cef) crate.
-- Releases ship as a per-platform bundle, since CEF adds roughly 250–350 MB: a macOS `.app` (signed and notarized),
-  a Windows folder with `ghostpane.exe`, a Linux tarball (later AppImage or deb) plus a server variant without the
-  window.
-- CI on GitHub Actions for macOS arm64 and x64, Linux x64 and arm64, Windows x64.
+You need:
+
+- A stable Rust toolchain via [`rustup`](https://rustup.rs).
+- `cmake` and `ninja` on the `PATH`, for CEF's C++ wrapper. To keep them inside the project:
+  `python3 -m venv .tools && .tools/bin/pip install cmake ninja && export PATH="$PWD/.tools/bin:$PATH"`.
+- The CEF 158 binary distribution. `.cargo/config.toml` points `CEF_PATH` at `vendor/cef` (gitignored); when it is
+  missing, the first build downloads the distribution into `vendor/cef/<version>/<platform>/` (several hundred MB).
+
+### macOS
+
+```sh
+cargo run -p ghostpane-macos-bundle      # builds ghostpane and target/bundle/GhostPane.app
+target/bundle/GhostPane.app/Contents/MacOS/ghostpane --help
+cargo run -p ghostpane-macos-bundle -- --release   # target/package/GhostPane.app and its zip for the cask
+```
+
+The binary only runs from the bundle: it loads the CEF framework relative to itself, and the bundle carries the
+helper apps CEF needs. A symlink to it works too (Homebrew puts one on the `PATH`): GhostPane then runs itself again
+from the real path. The release app is stripped and signed ad hoc.
+
+### Linux
+
+```sh
+packaging/linux/package.sh          # release build -> target/package/ghostpane-<version>-linux-x86_64.tar.gz
+packaging/linux/package.sh --deb    # also ghostpane_<version>_amd64.deb (needs dpkg-deb)
+```
+
+The tarball unpacks to a directory with the `ghostpane` binary next to the CEF files; it runs from there
+(`ghostpane-<version>/ghostpane --help`, the binary finds `libcef.so` beside itself). The `.deb` installs into
+`/opt/ghostpane` with `/usr/bin/ghostpane`, the `.desktop` file and the icon (the window's `app_id` is `ghostpane`).
+`packaging/aur/PKGBUILD` packages the tarball for Arch (`ghostpane-bin`). The same package serves servers: without a
+display server (`DISPLAY`/`WAYLAND_DISPLAY` unset) GhostPane runs headless on its own (no Xvfb), the remote viewer
+takes the window's place, and WebGL uses the GPU through Vulkan when there is one, SwiftShader otherwise.
+
+It needs the usual Chromium runtime libraries (NSS, GBM, ALSA and the like; the `.deb` lists them). Chromium's
+sandbox uses unprivileged user namespaces; where they are restricted (Ubuntu 23.10 and later), it uses the SUID helper
+`chrome-sandbox` instead, which must be owned by root with mode 4755. The `.deb` and the AUR package set that up; for
+the tarball run `sudo chown root:root chrome-sandbox && sudo chmod 4755 chrome-sandbox` in its directory, or allow
+the namespaces (`sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`). GhostPane never runs without the
+sandbox: agents visit arbitrary sites.
+
+### Releases (M4)
+
+Releases carry the standard variant; each package is 250–350 MB, mostly CEF.
+
+- **macOS (Apple Silicon):** `brew install --cask tothadi/tap/ghostpane` (`GhostPane.app` and the `ghostpane`
+  command); no Intel build. The app is ad-hoc signed, not notarized; the cask clears the download quarantine, so
+  macOS doesn't stop the first launch, also when an MCP client starts it.
+- **Linux:** a `.deb` (`sudo apt install ./ghostpane_<version>_amd64.deb`, sets up Chromium's sandbox on Ubuntu),
+  `brew install tothadi/tap/ghostpane` (a formula), and a tarball; `ghostpane-bin` on the AUR is prepared but not
+  published yet. The same package runs on servers (headless without a display). An own apt repository is M6.
+- **Windows:** a folder with `ghostpane.exe`, once Windows is tested.
+- **CI** builds and tests every push on macOS arm64 and Linux x64, including the packages as users install them (the
+  `.deb` on a stock Ubuntu, the cask from a local tap).
+- **A release** is a `v<version>` tag on `main` matching the version in `Cargo.toml`. The release workflow builds and
+  tests the packages again, publishes them with their checksums on GitHub Releases, and updates the Homebrew tap and
+  the AUR package. The Homebrew recipes' templates are in `packaging/homebrew/`.
+
+### Codecs build (M7, not yet tested)
+
+The released binaries use the prebuilt CEF distribution, which has no proprietary codecs (H.264, AAC, HEVC). Shipping
+those decoders may need patent licenses, so GhostPane doesn't distribute them; you can build them for yourself:
+
+1. Build CEF with CEF's `automate-git.py`, the CEF branch matching the pinned `cef` crate, the GN arguments
+   `proprietary_codecs=true ffmpeg_branding=Chrome`, and the patches from `packaging/cef-patches/` (to be added):
+   Google Chrome client-hint brands, and media permission checks that go through Chrome's permission logic.
+2. Point `CEF_PATH` at the resulting binary distribution and build GhostPane as usual.
+
+A Chromium build needs a lot of disk (about 100 GB) and memory, and a Mac to build for macOS. CEF follows Chrome stable
+about every four weeks, so the build has to be repeated with each GhostPane update.
 
 ## Security and responsible use
 
-- ghostpane is meant to browse the way a person does, on behalf of a person who can watch and step in. It doesn't
+- GhostPane is meant to browse the way a person does, on behalf of a person who can watch and step in. It doesn't
   solve CAPTCHAs or evade access controls. Respect the terms of service and rate limits of the sites you visit.
 - Page content is untrusted input for an agent. Tool results mark it as page data, so agents can treat it as data, not
   instructions.
-- Optional domain allow and deny lists, and approval for new domains. No autofill of stored credentials. Downloads go
-  into a per-session directory, and every action and request is logged per session.
+- Optional domain allow and deny lists, approval for new domains, and a request log (`--request-log`); every agent
+  action is in the timeline and, with `--record`, on disk. No autofill of stored credentials. Downloads go into a
+  per-session directory (planned).
 - Profiles and recordings stay local.
-- ghostpane tracks CEF releases (which follow Chrome stable roughly every four weeks), because agents visit arbitrary
+- GhostPane tracks CEF releases (which follow Chrome stable roughly every four weeks), because agents visit arbitrary
   sites and security fixes matter.
 
 ## Prior art
@@ -164,7 +324,7 @@ Not buildable yet. The plan:
 [browser-use](https://github.com/browser-use/browser-use) and [Stagehand](https://github.com/browserbase/stagehand)
 (LLM automation on top of Playwright or CDP), Browserbase (hosted browsers with live view), Atlas and Comet
 (Chromium-based AI browsers), Obscura and [Lightpanda](https://github.com/lightpanda-io/browser) (from-scratch headless
-engines: fast, but they fail on protected sites). ghostpane's angle: a self-hosted, agent-first browser on a real
+engines: fast, but they fail on protected sites). GhostPane's angle: a self-hosted, agent-first browser on a real
 Chromium engine, with live view and takeover without restart, and network-first extraction.
 
 ## License

@@ -1,0 +1,16 @@
+# Benchmark sites: name, URL, what protects or makes it hard. One page load per site and setup per run.
+# Keep the list short; every run hits each site once per setup.
+tme             https://www.tme.eu/                                       Cloudflare
+manuals-plus    https://manuals.plus/                                     blocks plain fetches (403)
+amazon          https://www.amazon.com/                                   Amazon bot detection
+allegro         https://allegro.pl/                                       DataDome
+ebay            https://www.ebay.com/                                     Akamai
+money-hu        https://www.money.hu/                                     blocks plain fetches (403)
+sofascore       https://www.sofascore.com/                                JavaScript-heavy SPA
+nowsecure       https://nowsecure.nl/                                     Cloudflare challenge (test page)
+g2              https://www.g2.com/                                       Cloudflare bot management
+leboncoin       https://www.leboncoin.fr/                                 DataDome
+zillow          https://www.zillow.com/                                   HUMAN (PerimeterX)
+nike            https://www.nike.com/                                     Akamai
+dbi-bot         https://deviceandbrowserinfo.com/are_you_a_bot            bot detection test page
+fpjs-bot        https://fingerprint.com/products/bot-detection/           bot detection demo

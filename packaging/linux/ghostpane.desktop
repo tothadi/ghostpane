@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=GhostPane
+GenericName=Web browser for AI agents
+Comment=A web browser built for AI agents, with a live view and takeover
+Icon=ghostpane
+Exec=ghostpane view
+Terminal=false
+Categories=Network;WebBrowser;Development;
+StartupWMClass=ghostpane
+# The window belongs to a session an agent started (ghostpane mcp / serve); this entry gives it its name and
+# icon (the window's app_id is "ghostpane"). It isn't a launcher.
+NoDisplay=true

@@ -1,0 +1,39 @@
+name: PR source branch
+
+# Enforces the branch flow (this job is a required status check on both protected branches):
+#   main        <- only this repository's development branch
+#   development <- only work branches: feature/, fix/, hotfix/, chore/, docs/, refactor/, test/, ci/
+
+on:
+  pull_request:
+    branches: [main, development]
+
+permissions: {}
+
+jobs:
+  source-branch:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check the source branch
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_REF: ${{ github.head_ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          BASE_REPO: ${{ github.repository }}
+        run: |
+          case "$BASE_REF" in
+            main)
+              if [ "$HEAD_REF" != "development" ] || [ "$HEAD_REPO" != "$BASE_REPO" ]; then
+                echo "::error::Pull requests into main must come from ${BASE_REPO}:development (got ${HEAD_REPO}:${HEAD_REF})."
+                exit 1
+              fi ;;
+            development)
+              if ! printf '%s' "$HEAD_REF" | grep -Eq '^(feature|fix|hotfix|chore|docs|refactor|test|ci)/[A-Za-z0-9._-]+$'; then
+                echo "::error::Pull requests into development must come from a work branch (feature/, fix/, hotfix/, chore/, docs/, refactor/, test/, ci/ + name), got '${HEAD_REF}'."
+                exit 1
+              fi ;;
+            *)
+              echo "::error::Unexpected base branch '${BASE_REF}'."
+              exit 1 ;;
+          esac
+          echo "OK: ${HEAD_REPO}:${HEAD_REF} -> ${BASE_REF}"

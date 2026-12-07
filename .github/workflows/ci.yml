@@ -1,0 +1,261 @@
+name: CI
+
+# Builds GhostPane and runs its tests on every push that touches the app: Linux x64 (headless, as on a server) and
+# macOS arm64. Pull requests show the checks of their head commit.
+
+on:
+  push:
+  workflow_dispatch:
+
+# A newer push cancels the older run on work branches. On development and main every push keeps its run: they are
+# compared with the previous push only, so a cancelled run would leave that change untested.
+concurrency:
+  group: ci-${{ github.ref }}-${{ (github.ref == 'refs/heads/development' || github.ref == 'refs/heads/main') && github.sha || 'latest' }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # Docs-only changes (*.md, LICENSE, .gitignore) don't touch the app: the build jobs are skipped then, which counts as
+  # passing for the required checks. A work branch is compared with development as a whole, so a later docs-only
+  # push can't hide an earlier code change; development and main are compared with the previous push.
+  changes:
+    name: Changes
+    runs-on: ubuntu-24.04
+    outputs:
+      app: ${{ steps.diff.outputs.app }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Does this touch the app?
+        id: diff
+        env:
+          BEFORE: ${{ github.event.before }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          case "$GITHUB_REF_NAME" in
+            main|development) base="$BEFORE" ;;
+            *) base=$(git merge-base origin/development HEAD 2>/dev/null || true) ;;
+          esac
+          if [ "$EVENT" != push ] || [ -z "$base" ] || [ "$base" = 0000000000000000000000000000000000000000 ] \
+            || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+            echo "No base to compare with: building."
+            echo "app=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          app=false
+          while IFS= read -r f; do
+            case "$f" in
+              ''|*.md|LICENSE*|.gitignore) ;;
+              *) echo "touches the app: $f"; app=true ;;
+            esac
+          done < <(git diff --name-only "$base" HEAD)
+          echo "app=$app" >> "$GITHUB_OUTPUT"
+
+  linux:
+    name: Linux x64
+    needs: changes
+    if: needs.changes.outputs.app == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build and runtime packages
+        run: |
+          sudo apt-get update
+          # cmake + ninja for CEF's C++ wrapper; the rest are Chromium's runtime libraries.
+          sudo apt-get install -y --no-install-recommends cmake ninja-build \
+            libnss3 libgbm1 libasound2t64 libxkbcommon0 libxcomposite1 libxdamage1 libxrandr2 \
+            libatk1.0-0t64 libatk-bridge2.0-0t64 libcups2t64 libpango-1.0-0 libcairo2 libdrm2 libxshmfence1
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: CEF version
+        id: cef
+        run: echo "version=$(grep -A1 '^name = "cef"$' Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p')" >> "$GITHUB_OUTPUT"
+
+      # The first build downloads the CEF distribution into vendor/cef (see .cargo/config.toml).
+      - uses: actions/cache@v4
+        with:
+          path: vendor/cef
+          key: cef-${{ runner.os }}-${{ runner.arch }}-${{ steps.cef.outputs.version }}
+
+      - name: Build
+        run: cargo build -p ghostpane-cli
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Unit tests
+        run: cargo test --workspace
+
+      - name: Assemble the app directory
+        run: |
+          CEF=$(dirname "$(find vendor/cef -name libcef.so | head -1)")
+          mkdir -p app/locales
+          find "$CEF" -maxdepth 1 -type f -exec cp {} app/ \;
+          cp "$CEF"/locales/* app/locales/
+          cp target/debug/ghostpane app/
+
+      # Ubuntu 23.10+ restricts unprivileged user namespaces (AppArmor), so Chromium's namespace sandbox can't start
+      # and it falls back to the SUID helper, which must be root-owned. Lift the restriction instead of running
+      # without a sandbox (see README, Building on Linux).
+      - name: Allow Chromium's namespace sandbox
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      - name: Local tests (headless)
+        env:
+          LD_LIBRARY_PATH: ${{ github.workspace }}/app
+          GHOSTPANE_TEST_LOGS: ${{ runner.temp }}/logs
+          GHOSTPANE_CEF_LOG: "1"
+          GHOSTPANE_DEBUG: "1"
+        run: |
+          python3 -m http.server 8765 --bind 127.0.0.1 --directory bench/local > /dev/null 2>&1 &
+          sleep 1
+          app/ghostpane --profiles "$RUNNER_TEMP/smoke" http://127.0.0.1:8765/ < bench/local/smoke.txt | tee smoke.out
+          grep -q 'event json id=1 status=200' smoke.out
+          python3 bench/local/mcp_smoke.py app/ghostpane
+          python3 bench/local/mcp_smoke.py --http app/ghostpane
+          python3 bench/local/viewer_handoff.py app/ghostpane
+          python3 bench/local/domain_rules.py app/ghostpane
+
+      - name: Keep the logs of a failed run
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-logs
+          path: ${{ runner.temp }}/logs
+          if-no-files-found: ignore
+
+  # The release packages, installed and tested as users install them (.github/actions/linux-package, also used by
+  # the release workflow).
+  linux-package:
+    name: Linux package
+    needs: changes
+    if: needs.changes.outputs.app == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/linux-package
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linux-packages
+          path: |
+            target/package/*.deb
+            target/package/*.tar.gz
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Keep the logs of a failed run
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-package-logs
+          path: ${{ runner.temp }}/logs
+          if-no-files-found: ignore
+
+  macos:
+    name: macOS arm64
+    needs: changes
+    if: needs.changes.outputs.app == 'true'
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build tools
+        run: brew install ninja
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: CEF version
+        id: cef
+        run: echo "version=$(grep -A1 '^name = "cef"$' Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p')" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@v4
+        with:
+          path: vendor/cef
+          key: cef-${{ runner.os }}-${{ runner.arch }}-${{ steps.cef.outputs.version }}
+
+      - name: Build the bundle
+        run: cargo run -p ghostpane-macos-bundle
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Unit tests
+        run: cargo test --workspace
+
+      - name: Local tests
+        env:
+          GHOSTPANE_TEST_LOGS: ${{ runner.temp }}/logs
+          GHOSTPANE_CEF_LOG: "1"
+          GHOSTPANE_DEBUG: "1"
+        run: |
+          B=target/bundle/GhostPane.app/Contents/MacOS/ghostpane
+          python3 -m http.server 8765 --bind 127.0.0.1 --directory bench/local > /dev/null 2>&1 &
+          sleep 1
+          $B --profiles "$RUNNER_TEMP/smoke" http://127.0.0.1:8765/ < bench/local/smoke.txt | tee smoke.out
+          grep -q 'event json id=1 status=200' smoke.out
+          $B --profiles "$RUNNER_TEMP/select" http://127.0.0.1:8765/ < bench/local/select.txt | tee select.out
+          grep -q 'select s=Chelsea trusted=true | select v=A much longer option label trusted=true' select.out
+          python3 bench/local/mcp_smoke.py "$B"
+          python3 bench/local/mcp_smoke.py --http "$B"
+          python3 bench/local/viewer_handoff.py "$B"
+          python3 bench/local/domain_rules.py "$B"
+
+      - name: Keep the logs of a failed run
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-logs
+          path: ${{ runner.temp }}/logs
+          if-no-files-found: ignore
+
+  # The release app and zip, installed through the Homebrew cask and tested (.github/actions/macos-package, also used
+  # by the release workflow).
+  macos-package:
+    name: macOS package
+    needs: changes
+    if: needs.changes.outputs.app == 'true'
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/macos-package
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: macos-package
+          path: target/package/*.zip
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Keep the logs of a failed run
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-package-logs
+          path: ${{ runner.temp }}/logs
+          if-no-files-found: ignore

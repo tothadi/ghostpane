@@ -1,0 +1,151 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>GhostPane fingerprint</title>
+<style>body{font:14px monospace;margin:16px;white-space:pre-wrap}</style></head>
+<body><div id="out">collecting…</div>
+<script>
+// Collects the browser signals that bot-protection scripts commonly read, then posts them to the local
+// server (serve.py) under the label from the query string. Only standard web APIs, no side effects.
+(async () => {
+  const label = new URLSearchParams(location.search).get('label') || 'unlabelled';
+  const r = {};
+  const safe = async (key, fn) => { try { r[key] = await fn(); } catch (e) { r[key] = 'error: ' + e.name; } };
+
+  // Navigator
+  const n = navigator;
+  await safe('nav.userAgent', () => n.userAgent);
+  await safe('nav.appVersion', () => n.appVersion);
+  await safe('nav.platform', () => n.platform);
+  await safe('nav.vendor', () => n.vendor);
+  await safe('nav.languages', () => n.languages.join(','));
+  await safe('nav.hardwareConcurrency', () => n.hardwareConcurrency);
+  await safe('nav.deviceMemory', () => n.deviceMemory);
+  await safe('nav.maxTouchPoints', () => n.maxTouchPoints);
+  await safe('nav.webdriver', () => n.webdriver);
+  await safe('nav.pdfViewerEnabled', () => n.pdfViewerEnabled);
+  await safe('nav.cookieEnabled', () => n.cookieEnabled);
+  await safe('nav.doNotTrack', () => n.doNotTrack);
+  await safe('nav.plugins', () => Array.from(n.plugins).map(p => p.name).join(' | '));
+  await safe('nav.mimeTypes', () => Array.from(n.mimeTypes).map(m => m.type).join(','));
+  await safe('nav.connection', () => n.connection ? `${n.connection.effectiveType} rtt=${n.connection.rtt}` : 'n/a');
+  await safe('nav.features', () => ['bluetooth', 'usb', 'hid', 'serial', 'xr', 'gpu', 'share', 'contacts', 'keyboard',
+    'wakeLock', 'getBattery', 'getGamepads', 'scheduling', 'ink', 'managed', 'login']
+    .filter(k => k in n).join(','));
+
+  // Client hints
+  await safe('uad.brands', () => JSON.stringify(n.userAgentData.brands));
+  await safe('uad.mobile', () => n.userAgentData.mobile);
+  await safe('uad.platform', () => n.userAgentData.platform);
+  await safe('uad.high', async () => JSON.stringify(await n.userAgentData.getHighEntropyValues(
+    ['architecture', 'bitness', 'formFactors', 'fullVersionList', 'model', 'platformVersion', 'uaFullVersion', 'wow64'])));
+
+  // window.chrome and friends
+  await safe('chrome.type', () => typeof window.chrome);
+  await safe('chrome.keys', () => Object.keys(window.chrome || {}).sort().join(','));
+  await safe('chrome.app', () => window.chrome && window.chrome.app ? Object.keys(window.chrome.app).sort().join(',') : 'n/a');
+  await safe('chrome.runtime', () => typeof (window.chrome || {}).runtime);
+  await safe('chrome.loadTimes', () => typeof (window.chrome || {}).loadTimes);
+  await safe('chrome.csi', () => typeof (window.chrome || {}).csi);
+  await safe('iframe.chrome', () => {
+    const f = document.createElement('iframe'); document.body.appendChild(f);
+    const t = typeof f.contentWindow.chrome; f.remove(); return t;
+  });
+
+  // Permissions
+  for (const name of ['notifications', 'geolocation', 'camera', 'microphone', 'clipboard-read', 'midi',
+                      'background-sync', 'persistent-storage', 'storage-access']) {
+    await safe('perm.' + name, async () => (await n.permissions.query({ name })).state);
+  }
+  await safe('Notification.permission', () => Notification.permission);
+
+  // Window, screen, page state
+  await safe('screen', () => `${screen.width}x${screen.height} avail=${screen.availWidth}x${screen.availHeight}+${screen.availLeft}+${screen.availTop} depth=${screen.colorDepth}/${screen.pixelDepth}`);
+  await safe('window.outer', () => `${outerWidth}x${outerHeight} at ${screenX},${screenY}`);
+  await safe('window.inner', () => `${innerWidth}x${innerHeight}`);
+  await safe('dpr', () => devicePixelRatio);
+  await safe('doc.visibility', () => `${document.visibilityState} hidden=${document.hidden} focus=${document.hasFocus()}`);
+  await safe('history.length', () => history.length);
+  await safe('matchMedia', () => ['(prefers-color-scheme: dark)', '(pointer: fine)', '(hover: hover)',
+    '(any-pointer: coarse)', '(prefers-reduced-motion: reduce)', '(display-mode: browser)', '(dynamic-range: high)',
+    '(color-gamut: p3)'].filter(q => matchMedia(q).matches).join(' '));
+  await safe('intl', () => `${Intl.DateTimeFormat().resolvedOptions().timeZone} ${Intl.DateTimeFormat().resolvedOptions().locale}`);
+  await safe('storage.quotaMB', async () => Math.round((await n.storage.estimate()).quota / 1e6));
+  await safe('performance.memory', () => typeof performance.memory);
+
+  // Animation frame rate (a windowless view may tick at its own frame rate)
+  await safe('raf.fps', () => new Promise(res => {
+    let frames = 0; const t0 = performance.now();
+    const tick = () => { frames++; if (performance.now() - t0 < 1000) requestAnimationFrame(tick); else res(frames); };
+    requestAnimationFrame(tick);
+  }));
+
+  // Media
+  const v = document.createElement('video'), a = document.createElement('audio');
+  const codecs = {
+    'h264': 'video/mp4; codecs="avc1.42E01E"', 'hevc': 'video/mp4; codecs="hvc1.1.6.L93.B0"',
+    'vp9': 'video/webm; codecs="vp9"', 'av1': 'video/mp4; codecs="av01.0.05M.08"',
+    'aac': 'audio/mp4; codecs="mp4a.40.2"', 'mp3': 'audio/mpeg', 'opus': 'audio/ogg; codecs="opus"',
+    'flac': 'audio/flac',
+  };
+  for (const [k, t] of Object.entries(codecs)) {
+    await safe('codec.' + k, () => `${(t.startsWith('video') ? v : a).canPlayType(t) || 'no'} mse=${window.MediaSource ? MediaSource.isTypeSupported(t) : 'n/a'}`);
+  }
+  await safe('eme', async () => {
+    try { await n.requestMediaKeySystemAccess('com.widevine.alpha', [{ videoCapabilities: [{ contentType: 'video/mp4; codecs="avc1.42E01E"' }] }]); return 'widevine'; }
+    catch (e) { return 'none: ' + e.name; }
+  });
+  await safe('mediaDevices', async () => {
+    const d = await n.mediaDevices.enumerateDevices();
+    return ['audioinput', 'audiooutput', 'videoinput'].map(k => k + '=' + d.filter(x => x.kind === k).length).join(' ');
+  });
+  await safe('speech.voices', () => new Promise(res => {
+    const got = () => res(speechSynthesis.getVoices().length);
+    if (speechSynthesis.getVoices().length) got(); else { speechSynthesis.onvoiceschanged = got; setTimeout(got, 1500); }
+  }));
+
+  // Graphics
+  const hash = async (s) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s))))
+    .slice(0, 8).map(b => b.toString(16).padStart(2, '0')).join('');
+  await safe('webgl', () => {
+    const gl = document.createElement('canvas').getContext('webgl');
+    const d = gl.getExtension('WEBGL_debug_renderer_info');
+    return `${gl.getParameter(d.UNMASKED_VENDOR_WEBGL)} / ${gl.getParameter(d.UNMASKED_RENDERER_WEBGL)}`;
+  });
+  await safe('webgl.params', async () => {
+    const gl = document.createElement('canvas').getContext('webgl2');
+    const p = [gl.MAX_TEXTURE_SIZE, gl.MAX_RENDERBUFFER_SIZE, gl.MAX_VIEWPORT_DIMS, gl.MAX_VERTEX_ATTRIBS,
+               gl.MAX_SAMPLES].map(x => String(gl.getParameter(x)));
+    return `${p.join(' ')} ext=${gl.getSupportedExtensions().length} hash=${await hash(gl.getSupportedExtensions().join())}`;
+  });
+  await safe('webgpu', async () => {
+    if (!n.gpu) return 'n/a';
+    const ad = await n.gpu.requestAdapter();
+    return ad ? `${ad.info.vendor} ${ad.info.architecture}` : 'no adapter';
+  });
+  await safe('canvas.hash', async () => {
+    const c = document.createElement('canvas'); c.width = 300; c.height = 60;
+    const x = c.getContext('2d');
+    x.textBaseline = 'top'; x.font = '16px Arial'; x.fillStyle = '#f60'; x.fillRect(100, 1, 62, 20);
+    x.fillStyle = '#069'; x.fillText('ghostpane fp 😃 Ωπ', 2, 15); x.fillStyle = 'rgba(102,204,0,0.7)';
+    x.fillText('ghostpane fp 😃 Ωπ', 4, 17);
+    return hash(c.toDataURL());
+  });
+  await safe('audio.sum', async () => {
+    const ctx = new OfflineAudioContext(1, 5000, 44100);
+    const o = ctx.createOscillator(); o.type = 'triangle'; o.frequency.value = 1000;
+    const comp = ctx.createDynamicsCompressor(); o.connect(comp); comp.connect(ctx.destination); o.start(0);
+    const buf = await ctx.startRendering();
+    return buf.getChannelData(0).slice(4500).reduce((s, x) => s + Math.abs(x), 0).toFixed(6);
+  });
+  await safe('fonts', () => ['Arial', 'Helvetica Neue', 'Menlo', 'SF Pro', 'Apple Color Emoji', 'Courier New',
+    'Times New Roman', 'Roboto', 'Segoe UI', 'Noto Sans'].filter(f => document.fonts.check(`12px "${f}"`)).join(','));
+
+  // JS engine details
+  await safe('error.stack', () => { try { null.x; } catch (e) { return e.stack.split('\n')[0]; } });
+  await safe('webrtc', () => typeof RTCPeerConnection);
+
+  const body = JSON.stringify(r, null, 1);
+  document.getElementById('out').textContent = label + '\n' + body;
+  await fetch('/report?label=' + encodeURIComponent(label), { method: 'POST', body });
+  document.title = 'done';
+})();
+</script></body></html>

@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Replay – GhostPane</title>
+<style>
+  :root {
+    --bg: #16191d; --raised: #22262b; --hairline: rgba(255, 255, 255, 0.07);
+    --primary: #e6e8eb; --secondary: #a3aab3; --muted: #6f7781;
+    --accent: #10b981; --error: #e06c63;
+    --mono: ui-monospace, "SF Mono", Menlo, monospace;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--primary);
+    font: 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  body { display: grid; grid-template-rows: 36px 1fr 48px; grid-template-columns: 1fr 320px; }
+  header { grid-column: 1 / -1; display: flex; align-items: center; gap: 4px; padding: 0 8px;
+    border-bottom: 1px solid var(--hairline); min-width: 0; }
+  a { color: var(--secondary); text-decoration: none; padding: 4px 10px; border-radius: 6px; }
+  a:hover { background: var(--raised); color: var(--primary); }
+  #name { color: var(--secondary); padding: 0 8px; white-space: nowrap; }
+  #tabs { display: flex; gap: 4px; flex: 1; min-width: 0; overflow: hidden; }
+  button { font: inherit; color: var(--secondary); background: transparent; border: 0; border-radius: 6px;
+    padding: 4px 10px; cursor: pointer; white-space: nowrap; }
+  button:hover { background: var(--raised); color: var(--primary); }
+  button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .tab { position: relative; }
+  .tab.shown { background: var(--raised); color: var(--primary); }
+  .tab.shown::after { content: ""; position: absolute; left: 10px; right: 10px; bottom: 1px; height: 2px;
+    background: var(--accent); border-radius: 1px; }
+  main { display: flex; align-items: flex-start; justify-content: center; overflow: hidden; background: #0f1114; }
+  #frame { max-width: 100%; max-height: 100%; background: #fff; }
+  #empty { margin: auto; color: var(--muted); }
+  footer { grid-column: 1; display: flex; align-items: center; gap: 12px; padding: 0 12px;
+    border-top: 1px solid var(--hairline); }
+  #play { min-width: 64px; background: var(--raised); color: var(--primary); }
+  #track { position: relative; flex: 1; height: 24px; cursor: pointer; }
+  #rail { position: absolute; left: 0; right: 0; top: 11px; height: 2px; background: var(--raised); border-radius: 1px; }
+  #done { position: absolute; left: 0; top: 11px; height: 2px; background: var(--secondary); border-radius: 1px; }
+  .tick { position: absolute; top: 6px; width: 2px; height: 12px; background: var(--muted); border-radius: 1px; }
+  .tick.error { background: var(--error); }
+  #knob { position: absolute; top: 5px; width: 14px; height: 14px; margin-left: -7px; border-radius: 50%;
+    background: var(--primary); }
+  #clock { font: 12px var(--mono); color: var(--secondary); white-space: nowrap; font-variant-numeric: tabular-nums; }
+  aside { grid-row: 2 / 4; grid-column: 2; border-left: 1px solid var(--hairline); padding: 12px;
+    overflow: hidden auto; min-width: 0; }
+  aside h2 { margin: 0 0 8px; font-size: 12px; font-weight: 400; color: var(--secondary); }
+  .row { display: grid; grid-template-columns: 10px 1fr; column-gap: 8px; padding: 4px 6px; margin: 0 -6px 6px;
+    border-radius: 6px; cursor: pointer; }
+  .row:hover { background: var(--raised); }
+  .row.current { background: var(--raised); }
+  .row > div { min-width: 0; }
+  .dot { width: 6px; height: 6px; border-radius: 50%; margin-top: 6px; background: var(--muted); }
+  .row.current .dot { background: var(--accent); }
+  .dot.error { background: var(--error); }
+  .title { overflow-wrap: anywhere; }
+  .meta { font: 11px/1.5 var(--mono); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .err { font-size: 11px; color: var(--error); overflow-wrap: anywhere; }
+  @media (max-width: 900px) {
+    body { grid-template-columns: 1fr; grid-template-rows: 36px 1fr 48px auto; }
+    aside { grid-row: 4; grid-column: 1; border-left: 0; border-top: 1px solid var(--hairline); max-height: 40vh; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <a href="/recordings">Recordings</a>
+  <span id="name"></span>
+  <nav id="tabs"></nav>
+</header>
+<main><img id="frame" alt="" hidden><div id="empty">Loading</div></main>
+<footer>
+  <button id="play">Play</button>
+  <button id="speed" title="Playback speed">1×</button>
+  <div id="track"><div id="rail"></div><div id="done"></div><div id="knob"></div></div>
+  <span id="clock">0:00 / 0:00</span>
+</footer>
+<aside><h2>Timeline</h2><div id="timeline"></div></aside>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const name = decodeURIComponent(location.pathname.split("/")[2]);
+let rec = { frames: [], actions: [] };
+let tabs = [], tab = null, cursor = 0, duration = 0, playing = false, speed = 1, last = null, shownFile = null;
+
+const fmt = (ms) => { const s = Math.floor(ms / 1000); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
+
+async function load() {
+  $("name").textContent = name.replace("T", " ").replace("Z", " UTC");
+  rec = await (await fetch(`/recordings/${name}/index.json`)).json();
+  tabs = [...new Set(rec.frames.map((f) => f[1]))].sort((a, b) => a - b);
+  duration = Math.max(0, ...rec.frames.map((f) => f[0]), ...rec.actions.map((a) => a.end || a.t));
+  tab = rec.actions.find((a) => a.tab)?.tab ?? tabs[0] ?? null;
+  $("empty").textContent = rec.frames.length ? "" : "No frames in this recording";
+  renderTabs(); renderTimeline(); renderTicks(); seek(0);
+}
+
+function renderTabs() {
+  $("tabs").replaceChildren(...tabs.map((t) => {
+    const b = document.createElement("button");
+    b.className = "tab" + (t === tab ? " shown" : "");
+    b.textContent = `Tab ${t}`;
+    b.onclick = () => { tab = t; renderTabs(); seek(cursor); };
+    return b;
+  }));
+}
+
+function renderTimeline() {
+  const list = $("timeline");
+  if (!rec.actions.length) { list.innerHTML = '<div class="meta">No actions recorded</div>'; return; }
+  list.replaceChildren(...rec.actions.map((a, i) => {
+    const row = document.createElement("div");
+    row.className = "row"; row.dataset.i = i;
+    const what = `${a.tool} ${a.detail}`.trim();
+    const title = document.createElement("div"); title.className = "title"; title.textContent = a.reason || what;
+    const meta = document.createElement("div"); meta.className = "meta";
+    meta.textContent = `${fmt(a.t)}  ${a.tab ? `tab ${a.tab} · ` : ""}${a.reason ? what : ""}`; meta.title = what;
+    const body = document.createElement("div"); body.append(title, meta);
+    if (a.error) { const e = document.createElement("div"); e.className = "err"; e.textContent = a.error; body.append(e); }
+    const dot = document.createElement("div"); dot.className = "dot" + (a.error ? " error" : "");
+    row.append(dot, body);
+    // Jump to just after the step, on its tab.
+    row.onclick = () => { if (a.tab && tabs.includes(a.tab)) { tab = a.tab; renderTabs(); } pause(); seek((a.end || a.t) + 300); };
+    return row;
+  }));
+}
+
+function renderTicks() {
+  document.querySelectorAll(".tick").forEach((t) => t.remove());
+  for (const a of rec.actions) {
+    const tick = document.createElement("div");
+    tick.className = "tick" + (a.error ? " error" : "");
+    tick.style.left = `${duration ? (a.t / duration) * 100 : 0}%`;
+    tick.title = a.reason || `${a.tool} ${a.detail}`;
+    $("track").insertBefore(tick, $("knob"));
+  }
+}
+
+function seek(ms) {
+  cursor = Math.max(0, Math.min(duration, ms));
+  const p = duration ? (cursor / duration) * 100 : 0;
+  $("done").style.width = `${p}%`;
+  $("knob").style.left = `${p}%`;
+  $("clock").textContent = `${fmt(cursor)} / ${fmt(duration)}`;
+  // The tab's latest frame at the cursor (or its first one before it painted).
+  let frame = null;
+  for (const f of rec.frames) { if (f[1] !== tab) continue; if (f[0] <= cursor || !frame) frame = f; if (f[0] > cursor) break; }
+  if (frame && frame[2] !== shownFile) {
+    shownFile = frame[2];
+    const img = $("frame");
+    img.src = `/recordings/${name}/frames/${frame[2]}`;
+    img.hidden = false;
+  }
+  const current = rec.actions.reduce((c, a, i) => (a.t <= cursor ? i : c), -1);
+  document.querySelectorAll(".row").forEach((r) => {
+    const on = Number(r.dataset.i) === current;
+    if (on && !r.classList.contains("current") && playing) r.scrollIntoView({ block: "nearest" });
+    r.classList.toggle("current", on);
+  });
+}
+
+function step(now) {
+  if (!playing) return;
+  if (last !== null) seek(cursor + (now - last) * speed);
+  last = now;
+  if (cursor >= duration) { pause(); return; }
+  requestAnimationFrame(step);
+}
+function play() { if (cursor >= duration) seek(0); playing = true; last = null; $("play").textContent = "Pause"; requestAnimationFrame(step); }
+function pause() { playing = false; $("play").textContent = "Play"; }
+$("play").onclick = () => (playing ? pause() : play());
+$("speed").onclick = () => { speed = speed === 1 ? 4 : speed === 4 ? 16 : 1; $("speed").textContent = `${speed}×`; };
+const track = $("track");
+const fromEvent = (e) => { const r = track.getBoundingClientRect(); return ((e.clientX - r.left) / r.width) * duration; };
+track.addEventListener("pointerdown", (e) => { pause(); track.setPointerCapture(e.pointerId); seek(fromEvent(e)); });
+track.addEventListener("pointermove", (e) => { if (track.hasPointerCapture(e.pointerId)) seek(fromEvent(e)); });
+document.addEventListener("keydown", (e) => {
+  if (e.key === " ") { e.preventDefault(); playing ? pause() : play(); }
+  if (e.key === "ArrowRight") seek(cursor + 1000);
+  if (e.key === "ArrowLeft") seek(cursor - 1000);
+});
+load();
+</script>
+</body>
+</html>
