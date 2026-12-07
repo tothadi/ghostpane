@@ -65,7 +65,15 @@ Next: M4 (packaging and CI).
 * macOS release: `cargo run -p ghostpane-macos-bundle -- --release` builds `target/package/GhostPane.app` (never
   `target/bundle`, where a development MCP server may run), strips our binaries (the CEF framework comes stripped),
   signs the app ad hoc (`codesign --deep -s -`, no Developer ID) and zips it with `ditto` (keeps the framework's
-  symlinks). The Homebrew cask and Linux formula are templates in `packaging/homebrew/`.
+  symlinks). The Homebrew cask and Linux formula are templates in `packaging/homebrew/`. Apple Silicon only (decided
+  2026-12-07): no Intel build, the cask says `depends_on arch: :arm64`.
+* Releases (`.github/workflows/release.yml`): bump `version` in `Cargo.toml` on a work branch, merge to development
+  and then to main, and the developer tags `v<version>` on main. The workflow checks that the tag matches the version
+  and is on main, builds and tests the packages through the same composite actions as CI
+  (`.github/actions/{linux,macos}-package`), publishes a GitHub release with `SHA256SUMS`, and pushes the filled
+  recipes to `tothadi/homebrew-tap` (secret `HOMEBREW_TAP_TOKEN`) and `ghostpane-bin` to the AUR (secret
+  `AUR_SSH_PRIVATE_KEY`; skipped while unset). Running it by hand is a dry run that publishes nothing. Change the
+  package steps in the composite actions, not in the workflows, so CI keeps testing what is released.
 * macOS kills (SIGKILL, exit 137, no output) every new launch of a binary that was overwritten in place while an
   older copy still runs, e.g. an agent's MCP server. The bundler therefore deletes the old `.app` first; after a
   rebuild, reconnect running MCP clients (`/mcp` in Claude Code).

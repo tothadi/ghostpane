@@ -138,8 +138,8 @@ jobs:
           path: ${{ runner.temp }}/logs
           if-no-files-found: ignore
 
-  # The release packages, and the .deb installed and tested as a user would have it: on a stock Ubuntu 24.04, whose
-  # user namespace restriction stays on (the package's SUID sandbox helper must cope with it).
+  # The release packages, installed and tested as users install them (.github/actions/linux-package, also used by
+  # the release workflow).
   linux-package:
     name: Linux package
     needs: changes
@@ -149,46 +149,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Build packages
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends cmake ninja-build
-
-      - uses: dtolnay/rust-toolchain@stable
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: release
-
-      - name: CEF version
-        id: cef
-        run: echo "version=$(grep -A1 '^name = "cef"$' Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p')" >> "$GITHUB_OUTPUT"
-
-      - uses: actions/cache@v4
-        with:
-          path: vendor/cef
-          key: cef-${{ runner.os }}-${{ runner.arch }}-${{ steps.cef.outputs.version }}
-
-      - name: Package
-        run: packaging/linux/package.sh --deb
-
-      - name: Install the .deb
-        run: |
-          sudo apt-get install -y ./target/package/ghostpane_*.deb
-          stat -c '%U %a %n' /opt/ghostpane/chrome-sandbox
-          ldd /opt/ghostpane/ghostpane | grep -q 'libcef.so => /opt/ghostpane/libcef.so'
-
-      - name: Tests against the installed package
-        env:
-          GHOSTPANE_TEST_LOGS: ${{ runner.temp }}/logs
-          GHOSTPANE_DEBUG: "1"
-        run: |
-          python3 -m http.server 8765 --bind 127.0.0.1 --directory bench/local > /dev/null 2>&1 &
-          sleep 1
-          python3 bench/local/mcp_smoke.py /usr/bin/ghostpane
-          python3 bench/local/mcp_smoke.py --http /usr/bin/ghostpane
-          python3 bench/local/viewer_handoff.py /usr/bin/ghostpane
-          python3 bench/local/domain_rules.py /usr/bin/ghostpane
+      - uses: ./.github/actions/linux-package
 
       - uses: actions/upload-artifact@v4
         if: always()
@@ -270,8 +231,8 @@ jobs:
           path: ${{ runner.temp }}/logs
           if-no-files-found: ignore
 
-  # The release app and zip, installed through the Homebrew cask from a local tap (the zip as a file:// URL) and
-  # tested as a user would run it: the `ghostpane` symlink on the PATH, the quarantine cleared.
+  # The release app and zip, installed through the Homebrew cask and tested (.github/actions/macos-package, also used
+  # by the release workflow).
   macos-package:
     name: macOS package
     needs: changes
@@ -281,61 +242,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Build tools
-        run: brew install ninja
-
-      - uses: dtolnay/rust-toolchain@stable
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: release
-
-      - name: CEF version
-        id: cef
-        run: echo "version=$(grep -A1 '^name = "cef"$' Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p')" >> "$GITHUB_OUTPUT"
-
-      - uses: actions/cache@v4
-        with:
-          path: vendor/cef
-          key: cef-${{ runner.os }}-${{ runner.arch }}-${{ steps.cef.outputs.version }}
-
-      - name: Release app and zip
-        run: cargo run -p ghostpane-macos-bundle -- --release
-
-      - name: Install with the cask (local tap)
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: "1"
-        run: |
-          zip=$(ls target/package/ghostpane-*-macos-arm64.zip)
-          version=$(basename "$zip" | sed 's/^ghostpane-\(.*\)-macos-arm64.zip$/\1/')
-          sha=$(shasum -a 256 "$zip" | cut -d' ' -f1)
-          tap="$RUNNER_TEMP/tap"
-          mkdir -p "$tap/Casks"
-          sed -e "s|@VERSION@|$version|" -e "s|@SHA256_MACOS_ARM64@|$sha|" -e "s|@SHA256_MACOS_X86_64@|$sha|" \
-            -e "s|https://github.com/tothadi/ghostpane/releases/download/v#{version}/|file://$PWD/target/package/|" \
-            packaging/homebrew/ghostpane.cask.rb > "$tap/Casks/ghostpane.rb"
-          git -C "$tap" init -q
-          git -C "$tap" add .
-          git -C "$tap" -c user.name=ci -c user.email=ci@example.com commit -qm cask
-          brew tap ghostpane-ci/tap "$tap"
-          brew install --cask ghostpane-ci/tap/ghostpane
-          ls -l "$(which ghostpane)"
-          if xattr -p com.apple.quarantine /Applications/GhostPane.app 2>/dev/null; then
-            echo "::error::the quarantine is still set"; exit 1
-          fi
-
-      - name: Tests against the installed app
-        env:
-          GHOSTPANE_TEST_LOGS: ${{ runner.temp }}/logs
-          GHOSTPANE_DEBUG: "1"
-        run: |
-          B=$(which ghostpane)
-          python3 -m http.server 8765 --bind 127.0.0.1 --directory bench/local > /dev/null 2>&1 &
-          sleep 1
-          python3 bench/local/mcp_smoke.py "$B"
-          python3 bench/local/mcp_smoke.py --http "$B"
-          python3 bench/local/viewer_handoff.py "$B"
-          python3 bench/local/domain_rules.py "$B"
+      - uses: ./.github/actions/macos-package
 
       - uses: actions/upload-artifact@v4
         if: always()

@@ -53,7 +53,7 @@ in.
   it.
 - **MCP built in.** The Model Context Protocol over stdio for local agents (Claude Code and similar) and over HTTP for
   remote ones. A CLI and a Rust API share the same core.
-- **Cross-platform.** macOS (Apple Silicon and Intel), Linux (x64, arm64) and Windows (x64) from one codebase.
+- **Cross-platform.** macOS (Apple Silicon), Linux (x64) and Windows (x64, M5) from one codebase.
 
 ## Background: what gets through bot protection
 
@@ -142,9 +142,12 @@ comes in two variants:
 
 ## Usage
 
-Build from source (see [Building](#building)), then register the MCP server with your agent, e.g. Claude Code:
+Install a release (see [Releases](#releases-m4)) or build from source (see [Building](#building)), then register
+the MCP server with your agent, e.g. Claude Code:
 
 ```sh
+claude mcp add ghostpane -- ghostpane mcp --profiles ~/.ghostpane/profiles
+# a build from source, for this project only:
 claude mcp add --scope local ghostpane -- \
   "$PWD/target/bundle/GhostPane.app/Contents/MacOS/ghostpane" mcp --profiles "$PWD/profiles"
 ```
@@ -228,7 +231,7 @@ Planned: a one-shot `fetch` with extraction.
 
 ## Building
 
-GhostPane builds on macOS (Apple Silicon) and Linux (x86_64); Windows comes with M4. Both platforms are built and
+GhostPane builds on macOS (Apple Silicon) and Linux (x86_64); Windows comes with M5. Both platforms are built and
 tested on every change.
 
 You need:
@@ -276,16 +279,18 @@ sandbox: agents visit arbitrary sites.
 
 Releases carry the standard variant; each package is 250–350 MB, mostly CEF.
 
-- **macOS:** `brew install --cask tothadi/tap/ghostpane` (`GhostPane.app` and the `ghostpane` command). The app is
-  ad-hoc signed, not notarized; the cask clears the download quarantine, so macOS doesn't stop the first launch,
-  also when an MCP client starts it.
+- **macOS (Apple Silicon):** `brew install --cask tothadi/tap/ghostpane` (`GhostPane.app` and the `ghostpane`
+  command); no Intel build. The app is ad-hoc signed, not notarized; the cask clears the download quarantine, so
+  macOS doesn't stop the first launch, also when an MCP client starts it.
 - **Linux:** a `.deb` (`sudo apt install ./ghostpane_<version>_amd64.deb`, sets up Chromium's sandbox on Ubuntu),
-  `ghostpane-bin` on the AUR, `brew install tothadi/tap/ghostpane` (a formula), and a tarball. The same package
-  runs on servers (headless without a display). An own apt repository may follow later.
+  `brew install tothadi/tap/ghostpane` (a formula), and a tarball; `ghostpane-bin` on the AUR is prepared but not
+  published yet. The same package runs on servers (headless without a display). An own apt repository is M6.
 - **Windows:** a folder with `ghostpane.exe`, once Windows is tested.
 - **CI** builds and tests every push on macOS arm64 and Linux x64, including the packages as users install them (the
-  `.deb` on a stock Ubuntu, the cask from a local tap). Releases (a tag on `main`) upload them to GitHub Releases and
-  the package registries. The Homebrew recipes' templates are in `packaging/homebrew/`.
+  `.deb` on a stock Ubuntu, the cask from a local tap).
+- **A release** is a `v<version>` tag on `main` matching the version in `Cargo.toml`. The release workflow builds and
+  tests the packages again, publishes them with their checksums on GitHub Releases, and updates the Homebrew tap and
+  the AUR package. The Homebrew recipes' templates are in `packaging/homebrew/`.
 
 ### Codecs build (M7, not yet tested)
 

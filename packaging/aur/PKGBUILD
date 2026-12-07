@@ -1,7 +1,7 @@
 # Maintainer: Adam Toth <tothadi at users dot noreply dot github dot com>
 # ghostpane-bin: GhostPane's release tarball from GitHub. The release workflow fills in pkgver and the checksum.
 pkgname=ghostpane-bin
-pkgver=0.0.1
+pkgver=0.1.0
 pkgrel=1
 pkgdesc="Web browser built for AI agents (Chromium engine via CEF), with MCP tools, a live view and takeover"
 arch=('x86_64')
