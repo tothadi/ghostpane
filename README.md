@@ -143,15 +143,28 @@ comes in two variants:
 ## Usage
 
 Install a release (see [Releases](#releases-m4)) or build from source (see [Building](#building)), start the
-background service and register it with your agent, e.g. Claude Code:
+background service and connect your agent to it. In Claude Code, the GhostPane plugin does that and adds a skill
+that teaches Claude to use the browser well (snapshots and references, the page's own JSON responses, handoff for
+CAPTCHAs and logins):
 
 ```sh
 ghostpane service install
-claude mcp add ghostpane -- ghostpane mcp --shared
-# a build from source, its own browser for this project only:
+```
+
+```text
+/plugin install ghostpane --marketplace tothadi/ghostpane
+```
+
+Other MCP clients run `ghostpane mcp --shared` over stdio, e.g. `claude mcp add ghostpane -- ghostpane mcp --shared`.
+A build from source can have a browser of its own for one project:
+
+```sh
 claude mcp add --scope local ghostpane -- \
   "$PWD/target/bundle/GhostPane.app/Contents/MacOS/ghostpane" mcp --profiles "$PWD/profiles"
 ```
+
+The plugin (`plugins/ghostpane`, listed by `.claude-plugin/marketplace.json`) comes from the repository's default
+branch, `development`, so it can be ahead of the latest release; it needs a GhostPane with `ghostpane mcp --shared`.
 
 `ghostpane service install` runs `ghostpane serve` as your user in the background: a launchd agent on macOS, a
 systemd user unit on Linux, started at login and restarted when it fails. Every agent (Claude Code sessions, other

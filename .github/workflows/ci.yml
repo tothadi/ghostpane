@@ -70,6 +70,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # The Claude Code plugin is released with the app: a version bump changes both.
+      - name: Plugin version
+        run: |
+          app=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+          plugin=$(jq -r .version plugins/ghostpane/.claude-plugin/plugin.json)
+          if [ "$app" != "$plugin" ]; then
+            echo "::error::plugins/ghostpane/.claude-plugin/plugin.json has version $plugin, Cargo.toml $app"; exit 1
+          fi
+
       - name: Build and runtime packages
         run: |
           sudo apt-get update
