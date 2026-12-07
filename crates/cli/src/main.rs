@@ -67,6 +67,8 @@ fn main() -> ExitCode {
     if ghostpane_engine::is_subprocess() {
         return ExitCode::from(ghostpane_engine::run_subprocess().clamp(0, 255) as u8);
     }
+    #[cfg(target_os = "macos")]
+    run_from_bundle();
     match Options::parse() {
         Ok(opts) => run_browser(opts),
         Err(msg) => {
@@ -187,6 +189,21 @@ impl Options {
             opts.profile = if opts.mode == Mode::Commands { "spike" } else { "mcp" }.into();
         }
         Ok(opts)
+    }
+}
+
+/// macOS: when started through a symlink (Homebrew puts `bin/ghostpane` on the PATH), runs again from
+/// the real path inside GhostPane.app. Chromium takes the app bundle from the path the browser process
+/// was started with, and the helpers' sandbox only lets them read that bundle: through a symlink they
+/// couldn't load the CEF framework. `exec` keeps stdin and stdout (an MCP client's pipes).
+#[cfg(target_os = "macos")]
+fn run_from_bundle() {
+    use std::os::unix::process::CommandExt;
+    let Ok(exe) = std::env::current_exe() else { return };
+    let Ok(real) = std::fs::canonicalize(&exe) else { return };
+    if real != exe {
+        let err = std::process::Command::new(&real).args(std::env::args_os().skip(1)).exec();
+        eprintln!("cannot run {}: {err}", real.display());
     }
 }
 
