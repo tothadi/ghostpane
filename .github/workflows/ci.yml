@@ -66,6 +66,12 @@ jobs:
           cp "$CEF"/locales/* app/locales/
           cp target/debug/ghostpane app/
 
+      # Ubuntu 23.10+ restricts unprivileged user namespaces (AppArmor), so Chromium's namespace sandbox can't start
+      # and it falls back to the SUID helper, which must be root-owned. Lift the restriction instead of running
+      # without a sandbox (see README, Building on Linux).
+      - name: Allow Chromium's namespace sandbox
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
       - name: Local tests (headless)
         env:
           LD_LIBRARY_PATH: ${{ github.workspace }}/app
