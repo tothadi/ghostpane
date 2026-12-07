@@ -242,10 +242,12 @@ You need:
 ```sh
 cargo run -p ghostpane-macos-bundle      # builds ghostpane and target/bundle/GhostPane.app
 target/bundle/GhostPane.app/Contents/MacOS/ghostpane --help
+cargo run -p ghostpane-macos-bundle -- --release   # target/package/GhostPane.app and its zip for the cask
 ```
 
 The binary only runs from the bundle: it loads the CEF framework relative to itself, and the bundle carries the
-helper apps CEF needs.
+helper apps CEF needs. A symlink to it works too (Homebrew puts one on the `PATH`): GhostPane then runs itself again
+from the real path. The release app is stripped and signed ad hoc.
 
 ### Linux
 
@@ -272,14 +274,16 @@ sandbox: agents visit arbitrary sites.
 
 Releases carry the standard variant; each package is 250–350 MB, mostly CEF.
 
-- **macOS:** `brew install tothadi/tap/ghostpane` (a cask with `GhostPane.app` and the `ghostpane` command). The app
-  is ad-hoc signed, not notarized; the cask clears the download quarantine, so macOS doesn't stop the first launch.
+- **macOS:** `brew install --cask tothadi/tap/ghostpane` (`GhostPane.app` and the `ghostpane` command). The app is
+  ad-hoc signed, not notarized; the cask clears the download quarantine, so macOS doesn't stop the first launch,
+  also when an MCP client starts it.
 - **Linux:** a `.deb` (`sudo apt install ./ghostpane_<version>_amd64.deb`, sets up Chromium's sandbox on Ubuntu),
-  `ghostpane-bin` on the AUR, a Homebrew formula, and a tarball; a server variant without the window. An own apt
-  repository may follow later.
+  `ghostpane-bin` on the AUR, `brew install tothadi/tap/ghostpane` (a formula), and a tarball. The same package
+  runs on servers (headless without a display). An own apt repository may follow later.
 - **Windows:** a folder with `ghostpane.exe`, once Windows is tested.
-- **CI** builds and tests every push on macOS arm64 and Linux x64; releases (a tag on `main`) also build macOS x64
-  and upload everything to GitHub Releases and the package registries.
+- **CI** builds and tests every push on macOS arm64 and Linux x64, including the packages as users install them (the
+  `.deb` on a stock Ubuntu, the cask from a local tap). Releases (a tag on `main`) upload them to GitHub Releases and
+  the package registries. The Homebrew recipes' templates are in `packaging/homebrew/`.
 
 ### Codecs build (planned, not yet tested)
 

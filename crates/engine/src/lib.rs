@@ -39,7 +39,10 @@ pub fn run_subprocess() -> i32 {
 
 #[cfg(target_os = "macos")]
 fn load_framework(helper: bool) -> library_loader::LibraryLoader {
+    // The real path: package managers put a symlink on the PATH (Homebrew: bin/ghostpane -> the
+    // binary inside GhostPane.app), and the framework is found relative to the bundle.
     let exe = std::env::current_exe().expect("no current exe");
+    let exe = std::fs::canonicalize(&exe).unwrap_or(exe);
     let loader = library_loader::LibraryLoader::new(&exe, helper);
     assert!(
         loader.load(),

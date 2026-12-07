@@ -58,6 +58,14 @@ Next: M4 (packaging and CI).
   lock and fails with a clear message; give parallel instances (tests, a second agent) their own `--profiles`.
 * MCP mode keeps a duplicate of stdout for the protocol and points fd 1 at stderr before CEF starts, so nothing else
   (Chromium, subprocesses) can write into the protocol stream.
+* macOS, started through a symlink (Homebrew's `bin/ghostpane`): Chromium takes the app bundle from the path the
+  browser process was started with, and the helpers' sandbox may only read that bundle, so they couldn't load the
+  CEF framework ("file system sandbox blocked open()"). `main` re-execs from the canonical path first
+  (`run_from_bundle`); `load_framework` canonicalizes too.
+* macOS release: `cargo run -p ghostpane-macos-bundle -- --release` builds `target/package/GhostPane.app` (never
+  `target/bundle`, where a development MCP server may run), strips our binaries (the CEF framework comes stripped),
+  signs the app ad hoc (`codesign --deep -s -`, no Developer ID) and zips it with `ditto` (keeps the framework's
+  symlinks). The Homebrew cask and Linux formula are templates in `packaging/homebrew/`.
 * macOS kills (SIGKILL, exit 137, no output) every new launch of a binary that was overwritten in place while an
   older copy still runs, e.g. an agent's MCP server. The bundler therefore deletes the old `.app` first; after a
   rebuild, reconnect running MCP clients (`/mcp` in Claude Code).
