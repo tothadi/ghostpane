@@ -24,8 +24,11 @@ pub struct Host {
     size: (u32, u32),
     sessions: HashMap<String, SessionId>,
     ops: HashMap<OpId, Result<OpOutput, String>>,
-    /// The MCP client that opened each tab; its tabs close when it goes away.
+    /// The MCP client that opened each tab: only it sees and uses the tab, and its tabs close when it goes away.
+    /// Tabs nobody opened through MCP (a page's popup) are open to every client.
     owners: HashMap<TabId, ClientId>,
+    /// The client and tab of each operation (snapshot, click, eval) whose result hasn't been collected yet.
+    op_owners: HashMap<OpId, (ClientId, TabId)>,
     /// When an agent last used each of its tabs.
     used: HashMap<TabId, Instant>,
     /// Tabs close after this long without use (`None`: never).
@@ -45,6 +48,7 @@ impl Host {
             sessions: HashMap::new(),
             ops: HashMap::new(),
             owners: HashMap::new(),
+            op_owners: HashMap::new(),
             used: HashMap::new(),
             idle_timeout,
             closed_idle: HashSet::new(),
@@ -80,9 +84,25 @@ impl Host {
                 });
                 return Handled::Reply(Err(format!("tab {tab} was closed{idle}; open the page again")));
             }
+            if self.foreign(client, Some(tab)) {
+                return Handled::Reply(Err(format!("tab {tab} belongs to another agent; open a tab of your own")));
+            }
             if self.owners.contains_key(&tab) {
                 self.used.insert(tab, Instant::now());
             }
+        }
+        if let Request::PollOp { op } = &request
+            && self.op_owners.get(op).is_some_and(|(c, _)| *c != client)
+        {
+            return Handled::Reply(Err(format!("operation {op} belongs to another agent")));
+        }
+        // A response of another agent's tab (the profile's store is shared).
+        if let Request::NetGet { tab, id } = &request
+            && let Ok(session) = self.session_of(*tab)
+            && let Ok(of_tab) = self.runtime.with_capture(session, *id, |c| c.tab)
+            && self.foreign(client, Some(of_tab))
+        {
+            return Handled::Reply(Err(format!("response {id} belongs to another agent's tab")));
         }
         match request {
             Request::Show { .. } | Request::Hide | Request::Handoff { .. } => Handled::Window(request),
@@ -93,7 +113,18 @@ impl Host {
             }
             other => {
                 let opens = matches!(other, Request::OpenTab { .. });
-                let reply = self.reply(other);
+                let op_tab = match &other {
+                    Request::StartSnapshot { tab }
+                    | Request::StartClickRef { tab, .. }
+                    | Request::StartTypeRef { tab, .. }
+                    | Request::StartEval { tab, .. } => Some(*tab),
+                    _ => None,
+                };
+                let polled = match &other {
+                    Request::PollOp { op } => Some(*op),
+                    _ => None,
+                };
+                let reply = self.reply(client, other);
                 if opens
                     && let Ok(v) = &reply
                     && let Some(tab) = v["tab"].as_u64().and_then(|t| TabId::try_from(t).ok())
@@ -101,9 +132,25 @@ impl Host {
                     self.owners.insert(tab, client);
                     self.used.insert(tab, Instant::now());
                 }
+                if let (Some(tab), Ok(v)) = (op_tab, &reply)
+                    && let Some(op) = v["op"].as_u64()
+                {
+                    self.op_owners.insert(op as OpId, (client, tab));
+                }
+                // A finished operation's result is collected once.
+                if let Some(op) = polled
+                    && !matches!(reply, Ok(Value::Null))
+                {
+                    self.op_owners.remove(&op);
+                }
                 Handled::Reply(reply)
             }
         }
+    }
+
+    /// Is `tab` another client's? Tabs nobody owns are not.
+    fn foreign(&self, client: ClientId, tab: Option<TabId>) -> bool {
+        tab.and_then(|t| self.owners.get(&t)).is_some_and(|owner| *owner != client)
     }
 
     /// A client went away: its tabs close.
@@ -124,6 +171,7 @@ impl Host {
         let rt = &self.runtime;
         self.owners.retain(|tab, _| rt.tab(*tab).is_ok());
         self.used.retain(|tab, _| rt.tab(*tab).is_ok());
+        self.op_owners.retain(|_, (_, tab)| rt.tab(*tab).is_ok());
         let Some(timeout) = self.idle_timeout else { return };
         let now = Instant::now();
         let waiting_for_user = matches!(rt.control(), Control::User { .. })
@@ -161,7 +209,7 @@ impl Host {
         Ok(self.runtime.tab(tab)?.session)
     }
 
-    fn reply(&mut self, request: Request) -> Reply {
+    fn reply(&mut self, client: ClientId, request: Request) -> Reply {
         let rt = &mut self.runtime;
         match request {
             Request::OpenTab { profile, url } => {
@@ -223,6 +271,7 @@ impl Host {
                 let items: Vec<Value> = net
                     .iter()
                     .skip(since)
+                    .filter(|c| self.owners.get(&c.tab).is_none_or(|owner| *owner == client))
                     .filter(|c| url_contains.as_ref().is_none_or(|f| c.url.contains(f.as_str())))
                     .take(limit)
                     .map(|c| {
@@ -255,6 +304,7 @@ impl Host {
                 let profiles: HashMap<SessionId, String> = rt.sessions().map(|s| (s.id, s.profile.clone())).collect();
                 let tabs: Vec<Value> = rt
                     .tabs()
+                    .filter(|t| self.owners.get(&t.id).is_none_or(|owner| *owner == client))
                     .map(|t| {
                         json!({
                             "tab": t.id, "url": t.url(), "title": t.title(),

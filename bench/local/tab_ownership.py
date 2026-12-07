@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Tab ownership test: tabs belong to the MCP session that opened them and close when it ends, or after the
-idle timeout; another session's tabs stay.
+"""Tab ownership test: tabs belong to the MCP session that opened them: only it sees and uses them, and they close
+when it ends, or after the idle timeout; another session's tabs stay.
 
 Usage (from the repo root, with the local server of bench/local running on 127.0.0.1:8765):
     python3 bench/local/tab_ownership.py [path/to/ghostpane]
 
 Starts `ghostpane serve` with a token and a 6-second idle timeout, opens two MCP sessions over HTTP:
-  1. each opens a tab; both tabs are listed;
+  1. each opens a tab and lists only its own; B can't use A's tab or read its responses;
   2. session A ends (HTTP DELETE): its tab closes, B's stays;
   3. B leaves its tab alone: it closes after the idle timeout, and a late call says why.
 """
@@ -103,6 +103,11 @@ class Session:
         return answer["result"]
 
     def tool(self, name, **arguments):
+        failed, text = self.call(name, **arguments)
+        assert not failed, text
+        return failed, text
+
+    def call(self, name, **arguments):
         result = self.request("tools/call", {"name": name, "arguments": arguments})
         text = "\n".join(c.get("text", "") for c in result["content"])
         print(f"--- {self.name} {name} {arguments} -> {'ERROR' if result.get('isError') else 'ok'}\n{text[:300]}")
@@ -132,10 +137,29 @@ _, text = a.tool("open", url=PAGE)
 tab_a = int(text.split()[1])
 _, text = b.tool("open", url=PAGE)
 tab_b = int(text.split()[1])
-assert {tab_a, tab_b} <= open_tabs(b), "both tabs should be open"
+assert open_tabs(a) == {tab_a} and open_tabs(b) == {tab_b}, "each session should list only its own tab"
+for name, args in [("snapshot", {}), ("screenshot", {}), ("close", {}), ("network_list", {})]:
+    failed, text = b.call(name, tab=tab_a, **args)
+    assert failed and "belongs to another agent" in text, f"B {name} on A's tab: {text}"
+# A's responses through B's own tab (the profile's store is shared): not listed, not readable.
+_, text = a.tool("network_list", tab=tab_a)
+ids_a = [int(l.split()[0][1:]) for l in text.splitlines() if l.startswith("#")]
+assert ids_a, text
+_, text = b.tool("network_list", tab=tab_b)
+assert not any(l.startswith(f"#{i} ") for i in ids_a for l in text.splitlines()), text
+failed, text = b.call("network_get", tab=tab_b, id=ids_a[0])
+assert failed and "belongs to another agent" in text, text
+print("each session sees and uses only its own tab and responses")
+
+
+def gone_for_b(tab):
+    failed, text = b.call("snapshot", tab=tab)
+    return failed and "belongs to another agent" not in text
+
 
 a.end()
-wait_until(lambda: open_tabs(b) == {tab_b}, 10, "A's tab should close with its session, B's should stay")
+wait_until(lambda: gone_for_b(tab_a), 10, "A's tab should close with its session")
+assert open_tabs(b) == {tab_b}, "B's tab should stay"
 print(f"session A ended: tab {tab_a} closed, tab {tab_b} open")
 
 # B's tab: used now, then left alone (listing tabs doesn't count as using one).
@@ -143,7 +167,7 @@ b.tool("snapshot", tab=tab_b)
 time.sleep(IDLE - 2)
 assert tab_b in open_tabs(b), "the tab closed before the idle timeout"
 wait_until(lambda: tab_b not in open_tabs(b), 8, "B's tab should close after the idle timeout")
-failed, text = b.tool("snapshot", tab=tab_b)
+failed, text = b.call("snapshot", tab=tab_b)
 assert failed and f"closed after {IDLE} seconds without use" in text, text
 print(f"tab {tab_b} closed after {IDLE} s without use")
 

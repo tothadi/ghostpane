@@ -133,6 +133,7 @@ jobs:
           python3 bench/local/viewer_handoff.py app/ghostpane
           python3 bench/local/domain_rules.py app/ghostpane
           python3 bench/local/tab_ownership.py app/ghostpane
+          python3 bench/local/shared_service.py app/ghostpane
 
       - name: Keep the logs of a failed run
         if: failure()
@@ -230,6 +231,7 @@ jobs:
           python3 bench/local/viewer_handoff.py "$B"
           python3 bench/local/domain_rules.py "$B"
           python3 bench/local/tab_ownership.py "$B"
+          python3 bench/local/shared_service.py "$B"
 
       - uses: ./.github/actions/macos-package
         with:

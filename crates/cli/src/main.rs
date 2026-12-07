@@ -1,13 +1,16 @@
 //! GhostPane: off-screen CEF browsers, with an optional window that can be opened and closed without
 //! touching the session. Two front ends:
 //!
-//! - `ghostpane mcp`: an MCP server on stdin/stdout for agents (see `ghostpane-mcp`);
+//! - `ghostpane mcp`: an MCP server on stdin/stdout for agents (see `ghostpane-mcp`); with `--shared`, a bridge to
+//!   the background service (`ghostpane service`, see `service.rs` and `shared.rs`);
 //! - `ghostpane [URL]`: line commands on stdin, one session, for development and scripts.
 //!
 //! The same binary is the CEF subprocess entry point (renderer, GPU, utility helpers).
 
 mod driver;
 mod notify;
+mod service;
+mod shared;
 mod window;
 
 use ghostpane_core::{Event, OpId, OpOutput, Runtime, SessionId, TabId};
@@ -32,9 +35,10 @@ use winit::event::WindowEvent;
 use winit::event_loop::ActiveEventLoop;
 use winit::window::WindowId;
 
-const USAGE: &str = "usage: ghostpane mcp [--show] [--profile NAME] [--profiles DIR] [--size WxH]
+const USAGE: &str = "usage: ghostpane mcp [--shared] [--show] [--profile NAME] [--profiles DIR] [--size WxH]
        ghostpane serve [--listen ADDR] [--token-file PATH] [--show] [--profile NAME] [--profiles DIR] [--size WxH]
        ghostpane view [--profiles DIR]
+       ghostpane service install [--listen ADDR] [serve options] | uninstall | status | restart
        (serve, mcp --viewer: [--public-url URL] [--notify-webhook URL [--notify-template JSON]])
        (serve, mcp: [--record DIR] [--allow DOMAIN]... [--deny DOMAIN]... [--approve-new]
                      [--domain-rules FILE] [--request-log FILE] [--tab-idle-timeout MIN])
@@ -46,7 +50,10 @@ const USAGE: &str = "usage: ghostpane mcp [--show] [--profile NAME] [--profiles 
 `Authorization: Bearer TOKEN`; the token comes from --token-file or $GHOSTPANE_TOKEN and is required unless ADDR is
 a loopback address. The same server has the remote viewer at http://ADDR/view (token as ?token=...).
 `ghostpane mcp --viewer ADDR` adds the viewer to the stdio server. `ghostpane view` opens the viewer of the
-`ghostpane serve` running on DIR in the default browser.
+`ghostpane serve` running on DIR (default: ./profiles, else the service's) in the default browser.
+`ghostpane service install` runs `ghostpane serve` in the background (launchd or systemd, as your user), and
+`ghostpane mcp --shared` connects an agent to it over stdio, so agents share one browser and its logins; without the
+service it runs a browser of its own on the service's profiles (or --profiles). `ghostpane service --help` for more.
 On `handoff`, GhostPane POSTs JSON to --notify-webhook (event, message, url, tab), or --notify-template with
 {message}, {url} and {tab} filled in (e.g. a Telegram sendMessage body). The link is --public-url (the viewer's
 address as the user's devices reach it) or the listen address.
@@ -76,6 +83,10 @@ fn main() -> ExitCode {
     }
     #[cfg(target_os = "macos")]
     run_from_bundle();
+    if std::env::args().nth(1).as_deref() == Some("service") {
+        let check = |serve: &[String]| Options::parse_from(serve.iter().cloned()).map(|_| ());
+        return service::run(std::env::args().skip(2).collect(), check);
+    }
     match Options::parse() {
         Ok(opts) => run_browser(opts),
         Err(msg) => {
@@ -114,6 +125,10 @@ struct Options {
     request_log: Option<PathBuf>,
     /// `--tab-idle-timeout MIN`: agents' tabs close after this long without use (`None`: never).
     tab_idle_timeout: Option<Duration>,
+    /// `mcp --shared`: connect to the service if it runs.
+    shared: bool,
+    /// `serve --service` (set by `ghostpane service install`): exit when the binary is replaced or removed.
+    service: bool,
     profiles: Option<PathBuf>,
     url: String,
     show: bool,
@@ -123,6 +138,10 @@ struct Options {
 
 impl Options {
     fn parse() -> Result<Self, String> {
+        Self::parse_from(std::env::args().skip(1))
+    }
+
+    fn parse_from(args: impl Iterator<Item = String>) -> Result<Self, String> {
         let mut opts = Options {
             mode: Mode::Commands,
             listen: ([127, 0, 0, 1], 7777).into(),
@@ -138,13 +157,15 @@ impl Options {
             domain_rules: None,
             request_log: None,
             tab_idle_timeout: Some(Duration::from_secs(15 * 60)),
+            shared: false,
+            service: false,
             profiles: std::env::var_os("GHOSTPANE_PROFILES").map(PathBuf::from),
             url: "about:blank".into(),
             show: false,
             profile: String::new(),
             size: (1280, 800),
         };
-        let mut it = std::env::args().skip(1).peekable();
+        let mut it = args.peekable();
         match it.peek().map(String::as_str) {
             Some("mcp") => opts.mode = Mode::Mcp,
             Some("serve") => opts.mode = Mode::Serve,
@@ -157,6 +178,8 @@ impl Options {
         while let Some(arg) = it.next() {
             match arg.as_str() {
                 "--show" => opts.show = true,
+                "--shared" if opts.mode == Mode::Mcp => opts.shared = true,
+                "--service" if opts.mode == Mode::Serve => opts.service = true,
                 "--listen" => {
                     let v = it.next().ok_or("--listen needs an address like 127.0.0.1:7777")?;
                     opts.listen = v.parse().map_err(|_| format!("bad address {v}"))?;
@@ -243,8 +266,9 @@ fn serve_file(profiles_dir: &std::path::Path) -> PathBuf {
 /// Writes the viewer's address and token for `ghostpane view` (readable by the owner only).
 fn write_serve_file(profiles_dir: &std::path::Path, addr: std::net::SocketAddr, token: Option<&str>) {
     let host = if addr.ip().is_unspecified() { std::net::IpAddr::from([127, 0, 0, 1]) } else { addr.ip() };
-    let url = format!("http://{}/view", std::net::SocketAddr::new(host, addr.port()));
-    let content = serde_json::json!({ "url": url, "token": token }).to_string();
+    let base = format!("http://{}", std::net::SocketAddr::new(host, addr.port()));
+    let content = serde_json::json!({ "url": format!("{base}/view"), "mcp": format!("{base}/mcp"), "token": token });
+    let content = content.to_string();
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]
@@ -257,7 +281,10 @@ fn write_serve_file(profiles_dir: &std::path::Path, addr: std::net::SocketAddr, 
 
 /// `ghostpane view`: opens the viewer of the `serve` running on the profiles directory.
 fn open_viewer(opts: &Options) -> ExitCode {
-    let path = serve_file(&profiles_dir(opts));
+    let mut path = serve_file(&profiles_dir(opts));
+    if opts.profiles.is_none() && !path.exists() {
+        path = serve_file(&service::profiles_dir());
+    }
     let Ok(content) = std::fs::read_to_string(&path) else {
         eprintln!("no ghostpane serve is running on this profiles directory ({} is missing)", path.display());
         return ExitCode::FAILURE;
@@ -289,9 +316,20 @@ fn open_viewer(opts: &Options) -> ExitCode {
     }
 }
 
-fn run_browser(opts: Options) -> ExitCode {
+fn run_browser(mut opts: Options) -> ExitCode {
     if opts.mode == Mode::View {
         return open_viewer(&opts);
+    }
+    if opts.shared {
+        // At login the service may still be starting: wait for it a little when it's installed.
+        let wait = if service::installed() { Duration::from_secs(20) } else { Duration::ZERO };
+        if let Some(running) = service::wait_running(&service::profiles_dir(), wait) {
+            return shared::run(running.mcp_url, running.token);
+        }
+        if opts.profiles.is_none() {
+            opts.profiles = Some(service::profiles_dir());
+        }
+        eprintln!("GhostPane MCP: the service isn't running (`ghostpane service install` shares one browser between agents); starting a browser of its own");
     }
     // MCP: stdout belongs to the protocol. Keep a copy for it and point stdout at stderr before CEF
     // starts, so nothing else (Chromium messages, subprocesses) can write into the protocol stream.
@@ -535,7 +573,10 @@ fn run_mcp(
         template: opts.notify_template.clone(),
         link: viewer_link.clone().unwrap_or_default(),
     });
+    let exit = Arc::new(std::sync::atomic::AtomicU8::new(0));
     let app = McpApp {
+        exe_watch: opts.service.then(service::ExeWatch::new),
+        exit: exit.clone(),
         host: Host::new(runtime, &opts.profile, opts.size, opts.tab_idle_timeout),
         calls,
         window: WindowHost::default(),
@@ -555,10 +596,14 @@ fn run_mcp(
     if let Some(path) = serving {
         let _ = std::fs::remove_file(path);
     }
-    ExitCode::SUCCESS
+    ExitCode::from(exit.load(std::sync::atomic::Ordering::Relaxed))
 }
 
 struct McpApp {
+    /// `serve --service`: the binary, to exit when an upgrade replaces it.
+    exe_watch: Option<service::ExeWatch>,
+    /// The process's exit code.
+    exit: Arc<std::sync::atomic::AtomicU8>,
     host: Host,
     calls: Receiver<Call>,
     window: WindowHost,
@@ -580,6 +625,12 @@ struct McpApp {
 }
 
 impl McpApp {
+    fn quit(&mut self) {
+        self.window.hide();
+        self.host.runtime.close_all();
+        self.quitting = Some(Instant::now());
+    }
+
     fn finished(&self) -> bool {
         self.quitting
             .is_some_and(|t| self.host.runtime.all_closed() || t.elapsed() > Duration::from_secs(3))
@@ -588,6 +639,21 @@ impl McpApp {
     fn tick(&mut self, event_loop: Option<&ActiveEventLoop>) {
         self.host.tick();
         if self.quitting.is_some() {
+            return;
+        }
+        if let Some(change) = self.exe_watch.as_mut().and_then(service::ExeWatch::check) {
+            let code = match change {
+                service::ExeChange::Replaced => {
+                    eprintln!("the ghostpane binary was replaced (an upgrade): exiting, the service starts the new one");
+                    service::EXIT_REPLACED
+                }
+                service::ExeChange::Removed => {
+                    eprintln!("the ghostpane binary was removed: the service stops");
+                    0
+                }
+            };
+            self.exit.store(code, std::sync::atomic::Ordering::Relaxed);
+            self.quit();
             return;
         }
         self.viewer.publish(&self.host.runtime, self.shown_tab);
@@ -622,9 +688,7 @@ impl McpApp {
                     Ok(Value::Null)
                 }
                 Handled::Shutdown => {
-                    self.window.hide();
-                    self.host.runtime.close_all();
-                    self.quitting = Some(Instant::now());
+                    self.quit();
                     Ok(Value::Null)
                 }
             };
