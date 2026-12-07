@@ -1,0 +1,268 @@
+name: Release
+
+# A version tag on main (v0.1.0) releases GhostPane: builds and tests the packages like CI does, publishes them as a
+# GitHub release, and updates the Homebrew tap (tothadi/homebrew-tap) and, once configured, the AUR (ghostpane-bin).
+#
+# Secrets:
+#   HOMEBREW_TAP_TOKEN    fine-grained token with Contents read and write on tothadi/homebrew-tap only (required)
+#   AUR_SSH_PRIVATE_KEY   SSH key of the AUR account that maintains ghostpane-bin (optional: the AUR step is
+#                         skipped without it)
+#
+# Run by hand (Actions → Release → Run workflow) it is a dry run on any branch: it builds and tests the packages,
+# fills in the Homebrew recipes and checks the tap token (`git push --dry-run`), but publishes and pushes nothing.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: Check the tag
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Tag, version and branch
+        id: version
+        env:
+          TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+          HAS_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN != '' }}
+        run: |
+          version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_EVENT_NAME" != push ]; then
+            echo "::notice::dry run of $version: nothing is published"; exit 0
+          fi
+          if [ "$TAG" != "v$version" ]; then
+            echo "::error::the tag $TAG doesn't match the version in Cargo.toml ($version)"; exit 1
+          fi
+          # Releases come from main only: the tagged commit must be on it.
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::$TAG ($GITHUB_SHA) is not on main"; exit 1
+          fi
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            echo "::error::the release $TAG exists already"; exit 1
+          fi
+          if [ "$HAS_TAP_TOKEN" != true ]; then
+            echo "::error::the HOMEBREW_TAP_TOKEN secret is not set"; exit 1
+          fi
+
+  linux:
+    name: Linux package
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/linux-package
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: |
+            target/package/*.deb
+            target/package/*.tar.gz
+          if-no-files-found: error
+
+      - name: Keep the logs of a failed run
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-logs
+          path: ${{ runner.temp }}/logs
+          if-no-files-found: ignore
+
+  macos:
+    name: macOS package
+    needs: check
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/macos-package
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: target/package/*.zip
+          if-no-files-found: error
+
+      - name: Keep the logs of a failed run
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-logs
+          path: ${{ runner.temp }}/logs
+          if-no-files-found: ignore
+
+  publish:
+    name: GitHub release
+    needs: [check, linux, macos]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    outputs:
+      sha_macos_arm64: ${{ steps.sums.outputs.macos_arm64 }}
+      sha_linux_x86_64: ${{ steps.sums.outputs.linux_x86_64 }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums
+        id: sums
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          cd dist
+          ls -l
+          sha256sum * > SHA256SUMS
+          cat SHA256SUMS
+          echo "macos_arm64=$(sha256sum "ghostpane-$VERSION-macos-arm64.zip" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "linux_x86_64=$(sha256sum "ghostpane-$VERSION-linux-x86_64.tar.gz" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      # A draft first, published once every file is uploaded, so nobody sees a half-uploaded release.
+      - name: Release
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          cat > notes.md <<EOF
+          The standard variant: prebuilt CEF, reports itself as Chromium, no proprietary codecs (see the README).
+
+          **Install**
+
+          - macOS (Apple Silicon): \`brew install --cask tothadi/tap/ghostpane\`
+          - Ubuntu, Debian: download \`ghostpane_${VERSION}_amd64.deb\`, then \`sudo apt install ./ghostpane_${VERSION}_amd64.deb\`
+          - Linux with Homebrew: \`brew install tothadi/tap/ghostpane\`
+          - Other Linux: the tarball runs from its directory; see the README for Chromium's sandbox helper.
+
+          Then register the MCP server with your agent, e.g. \`claude mcp add ghostpane -- ghostpane mcp --profiles ~/.ghostpane/profiles\`.
+          EOF
+          gh release create "$TAG" --draft --verify-tag --title "GhostPane $VERSION" \
+            --notes-file notes.md --generate-notes dist/*
+          gh release edit "$TAG" --draft=false
+
+  homebrew:
+    name: Homebrew tap
+    needs: [check, publish]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cask and formula
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+          SHA_MACOS: ${{ needs.publish.outputs.sha_macos_arm64 }}
+          SHA_LINUX: ${{ needs.publish.outputs.sha_linux_x86_64 }}
+        run: |
+          mkdir -p out/Casks out/Formula
+          sed -e "s|@VERSION@|$VERSION|g" -e "s|@SHA256_MACOS_ARM64@|$SHA_MACOS|" \
+            -e '/^# Template of /d' packaging/homebrew/ghostpane.cask.rb > out/Casks/ghostpane.rb
+          sed -e "s|@VERSION@|$VERSION|g" -e "s|@SHA256_LINUX_X86_64@|$SHA_LINUX|" \
+            -e '/^# Template of /d' -e '/^# in the @...@ values/d' \
+            packaging/homebrew/ghostpane.formula.rb > out/Formula/ghostpane.rb
+          cat out/Casks/ghostpane.rb out/Formula/ghostpane.rb
+          if grep -n '@[A-Z0-9_]*@' out/Casks/ghostpane.rb out/Formula/ghostpane.rb; then
+            echo "::error::unfilled placeholders"; exit 1
+          fi
+
+      # The dry run takes the same steps up to a `git push --dry-run`, which checks the token's write access.
+      - uses: actions/checkout@v4
+        with:
+          repository: tothadi/homebrew-tap
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          path: tap
+
+      - name: Push
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+          DRY_RUN: ${{ github.event_name != 'push' }}
+        run: |
+          cp -r out/Casks out/Formula tap/
+          cd tap
+          git add Casks/ghostpane.rb Formula/ghostpane.rb
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -m "ghostpane $VERSION"
+          if [ "$DRY_RUN" = true ]; then
+            git push --dry-run
+          else
+            git push
+          fi
+
+  aur:
+    name: AUR
+    needs: [check, publish]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    env:
+      AUR_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+    steps:
+      - name: Configured?
+        if: env.AUR_KEY == ''
+        run: echo "::notice::AUR_SSH_PRIVATE_KEY is not set, ghostpane-bin is not updated"
+
+      - uses: actions/checkout@v4
+        if: env.AUR_KEY != ''
+
+      - name: SSH
+        if: env.AUR_KEY != ''
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$AUR_KEY" > ~/.ssh/aur
+          chmod 600 ~/.ssh/aur
+          # aur.archlinux.org's host key (fingerprint SHA256:RFzBCUItH9LZS0cKB5UE6ceAYhBD5C8GeOBip8Z11+4, as
+          # published on the AUR's home page).
+          echo 'aur.archlinux.org ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEuBKrPzbawxA/k2g6NcyV5jmqwJ2s+zpgZGZ7tpLIcN' \
+            > ~/.ssh/known_hosts
+          printf 'Host aur.archlinux.org\n  User aur\n  IdentityFile ~/.ssh/aur\n  IdentitiesOnly yes\n' > ~/.ssh/config
+
+      - name: PKGBUILD and .SRCINFO
+        if: env.AUR_KEY != ''
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+          SHA_LINUX: ${{ needs.publish.outputs.sha_linux_x86_64 }}
+        run: |
+          git clone ssh://aur@aur.archlinux.org/ghostpane-bin.git aur
+          sed -e "s/^pkgver=.*/pkgver=$VERSION/" -e "s/^pkgrel=.*/pkgrel=1/" \
+            -e "s/^sha256sums=.*/sha256sums=('$SHA_LINUX')/" packaging/aur/PKGBUILD > aur/PKGBUILD
+          # makepkg runs on Arch only, and not as root: it downloads the release tarball, checks its sum and
+          # writes .SRCINFO.
+          docker run --rm -v "$PWD/aur:/pkg" archlinux:base-devel bash -c '
+            useradd -m builder && chown -R builder /pkg &&
+            su builder -c "cd /pkg && makepkg --verifysource && makepkg --printsrcinfo > .SRCINFO"'
+          sudo chown -R "$(id -u):$(id -g)" aur
+          cat aur/.SRCINFO
+
+      - name: Push
+        if: env.AUR_KEY != ''
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          cd aur
+          git add PKGBUILD .SRCINFO
+          git -c user.name="GhostPane release" -c user.email="tothadi@users.noreply.github.com" \
+            commit -m "ghostpane-bin $VERSION"
+          git push origin HEAD:master
