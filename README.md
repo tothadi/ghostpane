@@ -221,8 +221,10 @@ Planned: a one-shot `fetch` with extraction.
 | **M1** Core and MCP (stdio) ✅ | Sessions, tabs, profiles, input, network store, snapshots with references, action results, in-page fetch. End-to-end example: sofascore player statistics as JSON. |
 | **M2** Window UI ✅ | Show and hide on running sessions, overlay, action timeline, takeover and hand-back. |
 | **M3** Remote viewer and MCP over HTTP ✅ | MCP over HTTP; live view in a browser for headless servers, with takeover and `handoff`; handoff notifications (webhook); recording and replay; domain allow and deny lists with approval for new domains, and a request log. |
-| **M4** Packaging and CI | CI on every push (macOS and Linux). Release binaries of the standard variant on GitHub: macOS through a Homebrew tap (ad-hoc signed), Linux as a `.deb` (sets up Chromium's sandbox), an AUR package (`ghostpane-bin`), a Homebrew formula and a tarball (rpath, `.desktop` file and icon, a server variant without the window). CEF update workflow. Windows (first tested here) and tested instructions and patches for the codecs build. |
-| Later | Own apt repository (signed, so `apt upgrade` brings new versions). |
+| **M4** Packaging and CI | CI on every push (macOS and Linux). Release binaries of the standard variant on GitHub: macOS through a Homebrew tap (ad-hoc signed), Linux as a `.deb` (sets up Chromium's sandbox), an AUR package (`ghostpane-bin`), a Homebrew formula and a tarball (rpath, `.desktop` file and icon; one package for desktops and servers). CEF update workflow. |
+| **M5** Windows | The port (CEF start-up, the app folder, display information, the window and takeover), a package with `ghostpane.exe`, and CI on Windows x64. Waits for a Windows test machine. |
+| **M6** Own apt repository | A signed apt repository, so `apt upgrade` brings new versions. |
+| **M7** Codecs build | Patches for a custom CEF with proprietary codecs (Google Chrome client-hint brands, media permissions that prompt instead of deny), a `codecs` build switch in GhostPane, a local build and test against installed Chrome (fingerprint, H.264/AAC playback), and tested build instructions. Never released (codec patent licensing); a Linux build needs a machine with 16 GB or more of RAM. |
 
 ## Building
 
@@ -285,7 +287,7 @@ Releases carry the standard variant; each package is 250–350 MB, mostly CEF.
   `.deb` on a stock Ubuntu, the cask from a local tap). Releases (a tag on `main`) upload them to GitHub Releases and
   the package registries. The Homebrew recipes' templates are in `packaging/homebrew/`.
 
-### Codecs build (planned, not yet tested)
+### Codecs build (M7, not yet tested)
 
 The released binaries use the prebuilt CEF distribution, which has no proprietary codecs (H.264, AAC, HEVC). Shipping
 those decoders may need patent licenses, so GhostPane doesn't distribute them; you can build them for yourself:
