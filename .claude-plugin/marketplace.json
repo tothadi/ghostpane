@@ -1,0 +1,14 @@
+{
+  "name": "ghostpane",
+  "owner": { "name": "tothadi", "url": "https://github.com/tothadi" },
+  "description": "GhostPane, a web browser for AI agents: its MCP tools and a skill for using them",
+  "plugins": [
+    {
+      "name": "ghostpane",
+      "source": "./plugins/ghostpane",
+      "description": "Browse the web like a person: a real Chromium with human-like input, page snapshots with references, the page's own JSON responses, and handoff to the user for CAPTCHAs and logins",
+      "category": "productivity",
+      "tags": ["browser", "mcp", "web", "scraping", "automation"]
+    }
+  ]
+}

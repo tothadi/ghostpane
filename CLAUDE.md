@@ -67,7 +67,14 @@ Next: M4 (packaging and CI).
   signs the app ad hoc (`codesign --deep -s -`, no Developer ID) and zips it with `ditto` (keeps the framework's
   symlinks). The Homebrew cask and Linux formula are templates in `packaging/homebrew/`. Apple Silicon only (decided
   2026-12-07): no Intel build, the cask says `depends_on arch: :arm64`.
-* Releases (`.github/workflows/release.yml`): bump `version` in `Cargo.toml` on a work branch, merge it to
+* Claude Code plugin: `.claude-plugin/marketplace.json` (marketplace `ghostpane`) lists `plugins/ghostpane`: its
+  `.mcp.json` runs `ghostpane mcp --shared` (tools `mcp__plugin_ghostpane_ghostpane__*`), `skills/browser/SKILL.md`
+  is the usage skill (`ghostpane:browser`). Users get it from the default branch (development), ahead of releases.
+  Check with `claude plugin validate ./plugins/ghostpane --strict` and `claude plugin validate ./`; try it with
+  `claude -p ... --plugin-dir ./plugins/ghostpane` and the dev app first on the PATH. Keep the skill in step with
+  the tools (names, parameters, behaviour).
+* Releases (`.github/workflows/release.yml`): bump `version` in `Cargo.toml` and in
+  `plugins/ghostpane/.claude-plugin/plugin.json` (CI checks they match) on a work branch, merge it to
   development and then development to main (a merge commit, never squash: the branches' histories must stay
   shared). Nobody tags by hand: on a push to main whose version has no tag yet, the workflow finds the newest
   successful CI run on development whose code differs only in docs (`.github/scripts/touches-app.sh`) and publishes
