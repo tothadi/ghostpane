@@ -211,12 +211,47 @@ extraction.
 
 ## Building
 
-Today only the M0 spike builds, on macOS (Apple Silicon): `cargo run -p ghostpane-macos-bundle` produces
-`target/bundle/GhostPane.app`. It needs `cmake` and `ninja` on the `PATH`; the CEF 158 binary distribution is taken
-from `vendor/cef`, or downloaded there on the first build. The plan:
+GhostPane builds on macOS (Apple Silicon) and Linux (x86_64); Windows comes with M4. Both platforms are built and
+tested on every change.
 
-- A stable Rust toolchain via `rustup`; the CEF binary distribution is downloaded at build time by the
-  [`cef`](https://crates.io/crates/cef) crate.
+You need:
+
+- A stable Rust toolchain via [`rustup`](https://rustup.rs).
+- `cmake` and `ninja` on the `PATH`, for CEF's C++ wrapper. To keep them inside the project:
+  `python3 -m venv .tools && .tools/bin/pip install cmake ninja && export PATH="$PWD/.tools/bin:$PATH"`.
+- The CEF 158 binary distribution. `.cargo/config.toml` points `CEF_PATH` at `vendor/cef` (gitignored); when it is
+  missing, the first build downloads the distribution into `vendor/cef/<version>/<platform>/` (several hundred MB).
+
+### macOS
+
+```sh
+cargo run -p ghostpane-macos-bundle      # builds ghostpane and target/bundle/GhostPane.app
+target/bundle/GhostPane.app/Contents/MacOS/ghostpane --help
+```
+
+The binary only runs from the bundle: it loads the CEF framework relative to itself, and the bundle carries the
+helper apps CEF needs.
+
+### Linux
+
+```sh
+cargo build -p ghostpane-cli
+# The binary runs next to the CEF files:
+CEF=$(dirname "$(find vendor/cef -name libcef.so | head -1)")
+mkdir -p app/locales
+find "$CEF" -maxdepth 1 -type f -exec cp {} app/ \;
+cp "$CEF"/locales/* app/locales/
+cp target/debug/ghostpane app/
+LD_LIBRARY_PATH="$PWD/app" app/ghostpane --help
+```
+
+It needs the usual Chromium runtime libraries (NSS, GBM, ALSA and the like). Without a display server
+(`DISPLAY`/`WAYLAND_DISPLAY` unset) GhostPane runs headless on its own: no Xvfb needed, the window is unavailable and
+the remote viewer takes its place. WebGL uses the GPU through Vulkan when there is one. Until M4 sets an `rpath`, the
+binary finds `libcef.so` only through `LD_LIBRARY_PATH`, and the window icon needs an installed `.desktop` file.
+
+### Releases (M4)
+
 - Releases ship as a per-platform bundle, since CEF adds roughly 250–350 MB: a macOS `.app` (signed and notarized),
   a Windows folder with `ghostpane.exe`, a Linux tarball (later AppImage or deb) plus a server variant without the
   window.

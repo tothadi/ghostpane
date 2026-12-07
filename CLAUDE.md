@@ -160,7 +160,9 @@ request log.
 * `GHOSTPANE_CHROMIUM_SWITCHES` passes extra Chromium switches for experiments (development only; remote debugging
   and `enable-automation` are refused).
 
-## Building and running (macOS)
+## Building and running
+
+macOS:
 
 ```sh
 source ~/.cargo/env
@@ -168,6 +170,10 @@ export PATH="$PWD/.tools/bin:$PATH"     # cmake + ninja (project venv) for the C
 cargo run -p ghostpane-macos-bundle     # builds ghostpane and target/bundle/GhostPane.app
 target/bundle/GhostPane.app/Contents/MacOS/ghostpane [--show] URL < commands.txt
 ```
+
+Linux (details in README "Building"): `cargo build -p ghostpane-cli`, copy `target/debug/ghostpane` next to the CEF
+files (`vendor/cef/<version>/cef_linux_x86_64/`, top-level files plus `locales/`) and run it with
+`LD_LIBRARY_PATH` pointing there; without `DISPLAY`/`WAYLAND_DISPLAY` it runs headless.
 
 `ghostpane mcp [--profiles DIR]` serves the browser tools over MCP on stdin/stdout (`crates/mcp`; stdout belongs to
 the protocol, so nothing else may print there). Register it in Claude Code with an absolute profiles directory, e.g.
