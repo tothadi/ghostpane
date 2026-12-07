@@ -37,8 +37,9 @@ const USAGE: &str = "usage: ghostpane mcp [--show] [--profile NAME] [--profiles 
        ghostpane view [--profiles DIR]
        (serve, mcp --viewer: [--public-url URL] [--notify-webhook URL [--notify-template JSON]])
        (serve, mcp: [--record DIR] [--allow DOMAIN]... [--deny DOMAIN]... [--approve-new]
-                     [--domain-rules FILE] [--request-log FILE])
+                     [--domain-rules FILE] [--request-log FILE] [--tab-idle-timeout MIN])
        ghostpane [--show] [--profile NAME] [--profiles DIR] [--size WxH] [URL]
+       ghostpane --version
 
 `ghostpane mcp` serves the browser tools over MCP on stdin/stdout (profile default: mcp).
 `ghostpane serve` serves them over HTTP at http://ADDR/mcp (default 127.0.0.1:7777) until Ctrl-C. Clients send
@@ -55,6 +56,8 @@ Domain rules: --deny blocks a domain and its subdomains; with --allow only allow
 the user (window or viewer, and the webhook as `approval`) about any other domain, and requests wait up to 2 minutes
 for the answer. --domain-rules FILE keeps the lists (JSON with allow and deny arrays) and gets the Always answers.
 --request-log FILE logs every request as a JSON line (with --record, by default into the recording).
+Tabs belong to the MCP client (session) that opened them and close when it goes away, or after
+--tab-idle-timeout minutes without use (default 15, 0: never; not while the user has control or a domain waits).
 Profiles live in DIR (default: $GHOSTPANE_PROFILES, else ./profiles).
 
 Commands on stdin, one per line (coordinates in CSS pixels, for the active tab):
@@ -66,6 +69,10 @@ Commands on stdin, one per line (coordinates in CSS pixels, for the active tab):
 fn main() -> ExitCode {
     if ghostpane_engine::is_subprocess() {
         return ExitCode::from(ghostpane_engine::run_subprocess().clamp(0, 255) as u8);
+    }
+    if matches!(std::env::args().nth(1).as_deref(), Some("-V" | "--version")) {
+        println!("ghostpane {}", env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
     }
     #[cfg(target_os = "macos")]
     run_from_bundle();
@@ -105,6 +112,8 @@ struct Options {
     approve_new: bool,
     domain_rules: Option<PathBuf>,
     request_log: Option<PathBuf>,
+    /// `--tab-idle-timeout MIN`: agents' tabs close after this long without use (`None`: never).
+    tab_idle_timeout: Option<Duration>,
     profiles: Option<PathBuf>,
     url: String,
     show: bool,
@@ -128,6 +137,7 @@ impl Options {
             approve_new: false,
             domain_rules: None,
             request_log: None,
+            tab_idle_timeout: Some(Duration::from_secs(15 * 60)),
             profiles: std::env::var_os("GHOSTPANE_PROFILES").map(PathBuf::from),
             url: "about:blank".into(),
             show: false,
@@ -158,6 +168,16 @@ impl Options {
                 "--approve-new" => opts.approve_new = true,
                 "--domain-rules" => opts.domain_rules = Some(it.next().ok_or("--domain-rules needs a file")?.into()),
                 "--request-log" => opts.request_log = Some(it.next().ok_or("--request-log needs a file")?.into()),
+                "--tab-idle-timeout" => {
+                    let v = it.next().ok_or("--tab-idle-timeout needs minutes (0: never)")?;
+                    // Minutes, or seconds with an `s` (for tests).
+                    let secs = match v.strip_suffix('s') {
+                        Some(secs) => secs.parse::<u64>().ok(),
+                        None => v.parse::<u64>().ok().map(|m| m * 60),
+                    };
+                    let secs = secs.ok_or_else(|| format!("bad --tab-idle-timeout {v}"))?;
+                    opts.tab_idle_timeout = (secs > 0).then(|| Duration::from_secs(secs));
+                }
                 "--public-url" => opts.public_url = Some(it.next().ok_or("--public-url needs a URL")?),
                 "--notify-webhook" => opts.notify_webhook = Some(it.next().ok_or("--notify-webhook needs a URL")?),
                 "--notify-template" => {
@@ -469,9 +489,21 @@ fn run_mcp(
         Transport::Stdio(out) => {
             ghostpane_mcp::spawn_stdio_server(bridge.clone(), out);
             eprintln!("GhostPane MCP server on stdio, profile {}", opts.profile);
-            opts.viewer.map(|listen| HttpOptions { listen, token: token.clone(), mcp: false, extra: None })
+            opts.viewer.map(|listen| HttpOptions {
+                listen,
+                token: token.clone(),
+                mcp: false,
+                extra: None,
+                tab_idle_timeout: opts.tab_idle_timeout,
+            })
         }
-        Transport::Http => Some(HttpOptions { listen: opts.listen, token: token.clone(), mcp: true, extra: None }),
+        Transport::Http => Some(HttpOptions {
+            listen: opts.listen,
+            token: token.clone(),
+            mcp: true,
+            extra: None,
+            tab_idle_timeout: opts.tab_idle_timeout,
+        }),
     };
     if let Some(mut http) = http {
         let mcp = http.mcp;
@@ -504,7 +536,7 @@ fn run_mcp(
         link: viewer_link.clone().unwrap_or_default(),
     });
     let app = McpApp {
-        host: Host::new(runtime, &opts.profile, opts.size),
+        host: Host::new(runtime, &opts.profile, opts.size, opts.tab_idle_timeout),
         calls,
         window: WindowHost::default(),
         viewer: viewer::Publisher::new(hub),
@@ -578,8 +610,8 @@ impl McpApp {
                 eprintln!("{e}");
             }
         }
-        while let Ok(Call { request, reply }) = self.calls.try_recv() {
-            let answer = match self.host.handle(request) {
+        while let Ok(Call { client, request, reply }) = self.calls.try_recv() {
+            let answer = match self.host.handle(client, request) {
                 Handled::Reply(r) => r,
                 Handled::Window(Request::Show { tab }) => self.show(event_loop, tab),
                 Handled::Window(Request::Handoff { tab, message }) => self.handoff(event_loop, tab, message),

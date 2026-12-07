@@ -1,11 +1,14 @@
 //! The main-thread side: carries out bridge requests on the core runtime.
 
-use crate::bridge::{Reply, Request};
+use crate::bridge::{ClientId, Reply, Request};
 use base64::Engine as _;
 use ghostpane_core::{Control, Event, OpId, OpOutput, Runtime, SessionId, TabId};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
+
+/// How often idle tabs are looked for.
+const IDLE_CHECK: Duration = Duration::from_secs(1);
 
 /// What to do with a request.
 pub enum Handled {
@@ -21,13 +24,32 @@ pub struct Host {
     size: (u32, u32),
     sessions: HashMap<String, SessionId>,
     ops: HashMap<OpId, Result<OpOutput, String>>,
+    /// The MCP client that opened each tab; its tabs close when it goes away.
+    owners: HashMap<TabId, ClientId>,
+    /// When an agent last used each of its tabs.
+    used: HashMap<TabId, Instant>,
+    /// Tabs close after this long without use (`None`: never).
+    idle_timeout: Option<Duration>,
+    /// Tabs closed for being idle, so a late call gets told why.
+    closed_idle: HashSet<TabId>,
+    last_idle_check: Instant,
 }
 
 impl Host {
     /// Opens the default profile's session right away, so the first `open` doesn't wait for it.
-    pub fn new(runtime: Runtime, default_profile: &str, size: (u32, u32)) -> Self {
-        let mut host =
-            Host { runtime, default_profile: default_profile.to_string(), size, sessions: HashMap::new(), ops: HashMap::new() };
+    pub fn new(runtime: Runtime, default_profile: &str, size: (u32, u32), idle_timeout: Option<Duration>) -> Self {
+        let mut host = Host {
+            runtime,
+            default_profile: default_profile.to_string(),
+            size,
+            sessions: HashMap::new(),
+            ops: HashMap::new(),
+            owners: HashMap::new(),
+            used: HashMap::new(),
+            idle_timeout,
+            closed_idle: HashSet::new(),
+            last_idle_check: Instant::now(),
+        };
         if let Err(e) = host.session(None) {
             eprintln!("cannot open profile {default_profile}: {e}");
         }
@@ -42,13 +64,83 @@ impl Host {
                 self.ops.insert(op, result);
             }
         }
+        if self.last_idle_check.elapsed() >= IDLE_CHECK {
+            self.last_idle_check = Instant::now();
+            self.close_idle_tabs();
+        }
     }
 
-    pub fn handle(&mut self, request: Request) -> Handled {
+    /// Carries out a request of MCP client `client`.
+    pub fn handle(&mut self, client: ClientId, request: Request) -> Handled {
+        if let Some(tab) = request.tab() {
+            if self.closed_idle.contains(&tab) {
+                let idle = self.idle_timeout.map_or(String::new(), |t| match t.as_secs() {
+                    s if s % 60 == 0 => format!(" after {} minutes without use", s / 60),
+                    s => format!(" after {s} seconds without use"),
+                });
+                return Handled::Reply(Err(format!("tab {tab} was closed{idle}; open the page again")));
+            }
+            if self.owners.contains_key(&tab) {
+                self.used.insert(tab, Instant::now());
+            }
+        }
         match request {
             Request::Show { .. } | Request::Hide | Request::Handoff { .. } => Handled::Window(request),
             Request::Shutdown => Handled::Shutdown,
-            other => Handled::Reply(self.reply(other)),
+            Request::ClientGone => {
+                self.close_tabs_of(client);
+                Handled::Reply(Ok(Value::Null))
+            }
+            other => {
+                let opens = matches!(other, Request::OpenTab { .. });
+                let reply = self.reply(other);
+                if opens
+                    && let Ok(v) = &reply
+                    && let Some(tab) = v["tab"].as_u64().and_then(|t| TabId::try_from(t).ok())
+                {
+                    self.owners.insert(tab, client);
+                    self.used.insert(tab, Instant::now());
+                }
+                Handled::Reply(reply)
+            }
+        }
+    }
+
+    /// A client went away: its tabs close.
+    fn close_tabs_of(&mut self, client: ClientId) {
+        let tabs: Vec<TabId> = self.owners.iter().filter(|(_, c)| **c == client).map(|(t, _)| *t).collect();
+        for tab in tabs {
+            self.owners.remove(&tab);
+            self.used.remove(&tab);
+            if self.runtime.close_tab(tab).is_ok() {
+                eprintln!("closed tab {tab}: its MCP client went away");
+            }
+        }
+    }
+
+    /// Closes agents' tabs unused for longer than the idle timeout. Nothing times out while the user has
+    /// control (a takeover or a handoff) or a domain waits for approval: the agent is waiting for them.
+    fn close_idle_tabs(&mut self) {
+        let rt = &self.runtime;
+        self.owners.retain(|tab, _| rt.tab(*tab).is_ok());
+        self.used.retain(|tab, _| rt.tab(*tab).is_ok());
+        let Some(timeout) = self.idle_timeout else { return };
+        let now = Instant::now();
+        let waiting_for_user = matches!(rt.control(), Control::User { .. })
+            || rt.policy().is_some_and(|p| !p.questions().is_empty());
+        if waiting_for_user {
+            self.used.values_mut().for_each(|t| *t = now);
+            return;
+        }
+        let idle: Vec<TabId> =
+            self.used.iter().filter(|(_, t)| now.duration_since(**t) >= timeout).map(|(tab, _)| *tab).collect();
+        for tab in idle {
+            self.owners.remove(&tab);
+            self.used.remove(&tab);
+            if self.runtime.close_tab(tab).is_ok() {
+                eprintln!("closed tab {tab} after {} s without use", timeout.as_secs());
+                self.closed_idle.insert(tab);
+            }
         }
     }
 
@@ -188,7 +280,7 @@ impl Host {
                 rt.hand_back();
                 Ok(Value::Null)
             }
-            Request::Show { .. } | Request::Hide | Request::Handoff { .. } | Request::Shutdown => {
+            Request::Show { .. } | Request::Hide | Request::Handoff { .. } | Request::ClientGone | Request::Shutdown => {
                 Err("not handled here".into())
             }
         }

@@ -157,6 +157,10 @@ claude mcp add --scope local ghostpane -- \
 `tabs`, `close`, `show`, `hide`, `handoff`. Profiles (cookies, storage) persist in the profiles directory; one GhostPane process
 per directory.
 
+Tabs belong to the agent (MCP client or HTTP session) that opened them: they close when it disconnects, and after 15
+minutes without use (`--tab-idle-timeout MIN`, 0 for never), so a forgotten tab doesn't hold memory. Nothing times out
+while the user has control or a domain waits for approval.
+
 Actions take an optional `reason` ("Decline cookies"). The window (`show`) has the open tabs on top and the agent's
 timeline on the right: each step with its reason, the element it acted on and whether it failed. Over the page, the
 agent's pointer, its clicks and the element it aims at are drawn by GhostPane, never into the page.
@@ -224,7 +228,7 @@ Planned: a one-shot `fetch` with extraction.
 | **M1** Core and MCP (stdio) ✅ | Sessions, tabs, profiles, input, network store, snapshots with references, action results, in-page fetch. End-to-end example: sofascore player statistics as JSON. |
 | **M2** Window UI ✅ | Show and hide on running sessions, overlay, action timeline, takeover and hand-back. |
 | **M3** Remote viewer and MCP over HTTP ✅ | MCP over HTTP; live view in a browser for headless servers, with takeover and `handoff`; handoff notifications (webhook); recording and replay; domain allow and deny lists with approval for new domains, and a request log. |
-| **M4** Packaging and CI | CI on every push (macOS and Linux). Release binaries of the standard variant on GitHub: macOS through a Homebrew tap (ad-hoc signed), Linux as a `.deb` (sets up Chromium's sandbox), an AUR package (`ghostpane-bin`), a Homebrew formula and a tarball (rpath, `.desktop` file and icon; one package for desktops and servers). CEF update workflow. |
+| **M4** Packaging and CI | CI on every push (macOS and Linux). Release binaries of the standard variant on GitHub: macOS through a Homebrew tap (ad-hoc signed), Linux as a `.deb` (sets up Chromium's sandbox), an AUR package (`ghostpane-bin`), a Homebrew formula and a tarball (rpath, `.desktop` file and icon; one package for desktops and servers). Tabs owned by the agent that opened them, with an idle timeout; a local service (`ghostpane service`, launchd or systemd) that agents share, and a Claude Code plugin with a skill. CEF update workflow. |
 | **M5** Windows | The port (CEF start-up, the app folder, display information, the window and takeover), a package with `ghostpane.exe`, and CI on Windows x64. Waits for a Windows test machine. |
 | **M6** Own apt repository | A signed apt repository, so `apt upgrade` brings new versions. |
 | **M7** Codecs build | Patches for a custom CEF with proprietary codecs (Google Chrome client-hint brands, media permissions that prompt instead of deny), a `codecs` build switch in GhostPane, a local build and test against installed Chrome (fingerprint, H.264/AAC playback), and tested build instructions. Never released (codec patent licensing); a Linux build needs a machine with 16 GB or more of RAM. |
@@ -288,9 +292,11 @@ Releases carry the standard variant; each package is 250–350 MB, mostly CEF.
 - **Windows:** a folder with `ghostpane.exe`, once Windows is tested.
 - **CI** builds and tests every push on macOS arm64 and Linux x64, including the packages as users install them (the
   `.deb` on a stock Ubuntu, the cask from a local tap).
-- **A release** is a `v<version>` tag on `main` matching the version in `Cargo.toml`. The release workflow builds and
-  tests the packages again, publishes them with their checksums on GitHub Releases, and updates the Homebrew tap and
-  the AUR package. The Homebrew recipes' templates are in `packaging/homebrew/`.
+- **A release** is a new version merged into `main`: bump `version` in `Cargo.toml` on `development`, then merge
+  `development` into `main`. The release workflow publishes the packages that CI built and tested on `development`
+  for that code (building them only when they're gone), with checksums on GitHub Releases, tags the commit
+  `v<version>`, and updates the Homebrew tap and the AUR package. The Homebrew recipes' templates are in
+  `packaging/homebrew/`.
 
 ### Codecs build (M7, not yet tested)
 
