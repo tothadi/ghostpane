@@ -221,7 +221,8 @@ Planned: a one-shot `fetch` with extraction.
 | **M1** Core and MCP (stdio) ✅ | Sessions, tabs, profiles, input, network store, snapshots with references, action results, in-page fetch. End-to-end example: sofascore player statistics as JSON. |
 | **M2** Window UI ✅ | Show and hide on running sessions, overlay, action timeline, takeover and hand-back. |
 | **M3** Remote viewer and MCP over HTTP ✅ | MCP over HTTP; live view in a browser for headless servers, with takeover and `handoff`; handoff notifications (webhook); recording and replay; domain allow and deny lists with approval for new domains, and a request log. |
-| **M4** Packaging and CI | Builds for all three platforms (Windows first tested here), signed macOS bundle, Linux server variant (rpath, `.desktop` file and icon), CEF update workflow, release binaries of the standard variant, tested instructions and patches for the codecs build. |
+| **M4** Packaging and CI | CI on every push (macOS and Linux). Release binaries of the standard variant on GitHub: macOS through a Homebrew tap (ad-hoc signed), Linux as a `.deb` (sets up Chromium's sandbox), an AUR package (`ghostpane-bin`), a Homebrew formula and a tarball (rpath, `.desktop` file and icon, a server variant without the window). CEF update workflow. Windows (first tested here) and tested instructions and patches for the codecs build. |
+| Later | Own apt repository (signed, so `apt upgrade` brings new versions). |
 
 ## Building
 
@@ -266,11 +267,16 @@ binary finds `libcef.so` only through `LD_LIBRARY_PATH`, and the window icon nee
 
 ### Releases (M4)
 
-- Releases ship as a per-platform bundle, since CEF adds roughly 250–350 MB: a macOS `.app` (signed and notarized),
-  a Windows folder with `ghostpane.exe`, a Linux tarball (later AppImage or deb) plus a server variant without the
-  window.
-- CI on GitHub Actions for macOS arm64 and x64, Linux x64 and arm64, Windows x64. CI builds the standard variant,
-  and releases on GitHub carry its binaries.
+Releases carry the standard variant; each package is 250–350 MB, mostly CEF.
+
+- **macOS:** `brew install tothadi/tap/ghostpane` (a cask with `GhostPane.app` and the `ghostpane` command). The app
+  is ad-hoc signed, not notarized; the cask clears the download quarantine, so macOS doesn't stop the first launch.
+- **Linux:** a `.deb` (`sudo apt install ./ghostpane_<version>_amd64.deb`, sets up Chromium's sandbox on Ubuntu),
+  `ghostpane-bin` on the AUR, a Homebrew formula, and a tarball; a server variant without the window. An own apt
+  repository may follow later.
+- **Windows:** a folder with `ghostpane.exe`, once Windows is tested.
+- **CI** builds and tests every push on macOS arm64 and Linux x64; releases (a tag on `main`) also build macOS x64
+  and upload everything to GitHub Releases and the package registries.
 
 ### Codecs build (planned, not yet tested)
 
