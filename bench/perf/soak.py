@@ -5,7 +5,7 @@ Usage (from the repo root):
     python3 bench/perf/soak.py [--binary PATH] [--duration SECONDS] [--only a,b] [--skip a,b] [--report FILE]
 
 Each scenario starts `ghostpane serve` with a fresh profiles directory, drives a load for --duration seconds (default
-90) and samples, every 3 seconds, the browser process's memory (macOS: physical footprint; Linux: VmRSS + VmSwap) and
+90) and samples, every 3 seconds, the browser process's memory (macOS: physical footprint; Linux: RssAnon + RssShmem + VmSwap) and
 the whole process tree's resident memory (browser, renderers, GPU and utility helpers). After a warm-up (the first
 third, at least 30 s) it measures the browser process's growth two ways: the slope of a line through the samples,
 and the median of the last third of them against the median of the first third. Memory that steps up once and
@@ -112,7 +112,9 @@ def browser_mb(pid: int) -> float | None:
     except OSError:
         return None
     kb = lambda f: int(re.search(rf"^{f}:\s+(\d+)", status, re.M).group(1)) if re.search(rf"^{f}:", status, re.M) else 0
-    return (kb("VmRSS") + kb("VmSwap")) / 1024
+    # Anonymous and shared memory plus swap, like macOS's footprint: not the pages of libcef.so (1.3 GB) and the other
+    # libraries, which RSS counts as more of their code runs, and which the kernel can drop and read back any time.
+    return (kb("RssAnon") + kb("RssShmem") + kb("VmSwap")) / 1024
 
 
 def tree_mb(pid: int) -> float:
