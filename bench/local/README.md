@@ -32,3 +32,9 @@ Domain rules: `python3 bench/local/domain_rules.py` uses `localhost` as a second
 a denied domain (blocked, the agent told why), approval of a new domain through the viewer (the agent told it waits,
 the webhook notified, "Always" written to the rules file, the page loading afterwards) and the request log's verdicts.
 It ends with `domain rules test passed`; run it headless.
+
+Window memory (macOS, with a display): `python3 bench/local/window_occluded.py` opens `spinner.html` (it repaints
+every frame) in a shown window, hides the app through System Events (the terminal may ask for permission to control
+it) and samples GhostPane's physical footprint for 20 seconds. A window behind others gets no surface to draw into;
+frames uploaded for it anyway stayed in memory (4 GB within seconds). It ends with `window occluded test passed`, and
+kills GhostPane at 2 GB.
