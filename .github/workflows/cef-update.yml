@@ -103,7 +103,7 @@ jobs:
 
           Before merging (on a Mac; CI builds and tests both platforms):
 
-          - [ ] Build: \`cargo run -p ghostpane-macos-bundle\` downloads the new distribution into \`vendor/cef/<version>/\` (the old one can go).
+          - [ ] Build: \`cargo run -p ghostpane-macos-bundle\` downloads the new distribution into \`vendor/cef/$CEF/\`. A distribution directly in \`vendor/cef\` (\`archive.json\` at its top) would be used instead, silently: remove it first. Check that the bundle has CEF $CEF (\`strings\` on its \`Chromium Embedded Framework\` binary); old versioned directories can go.
           - [ ] Local tests: \`bench/local\` (engine smoke, \`mcp_smoke.py\` with and without \`--http\`, \`viewer_handoff.py\`, \`domain_rules.py\`, \`tab_ownership.py\`, \`shared_service.py\`).
           - [ ] Fingerprint against the installed Chrome (\`bench/fingerprint/\`): note what changed in \`bench/README.md\`.
           - [ ] The CEF and Chromium release notes, for anything that touches OSR, input, DevTools or request handling.
