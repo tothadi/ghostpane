@@ -12,7 +12,7 @@ python3 bench/perf/soak.py --only window,tabs --duration 600 --max-slope 5
 Each scenario starts `ghostpane serve` with fresh profiles, serves its own test pages, drives one kind of load and
 samples every 3 seconds:
 
-- **the browser process's memory:** the physical footprint on macOS, VmRSS + VmSwap on Linux;
+- **the browser process's memory:** the physical footprint on macOS, RssAnon + RssShmem + VmSwap on Linux (not the library pages RSS counts as more code runs);
 - **the whole process tree's resident memory.**
 
 | scenario | load |
