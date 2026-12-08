@@ -1,0 +1,133 @@
+name: CEF update
+
+# Looks for a newer `cef` crate (tauri-apps/cef-rs, one release per CEF build; CEF follows Chrome stable about every
+# four weeks). When there is one, it pins it in Cargo.toml and Cargo.lock, updates the versions in CLAUDE.md and
+# README.md, pushes the branch chore/cef-<version> (CI runs on it) and opens an issue with a link that opens the pull
+# request. The pull request is opened by a person: one opened by this workflow's token wouldn't start the required
+# "PR source branch" check. A branch that exists already means the update is under way: nothing happens.
+#
+# Secret: CEF_UPDATE_DEPLOY_KEY, the private half of the write deploy key "CEF update workflow" (a push with the
+# workflow's own token wouldn't start CI either).
+
+on:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: cef-update
+  cancel-in-progress: false
+
+jobs:
+  update:
+    name: Newer CEF
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: development
+          ssh-key: ${{ secrets.CEF_UPDATE_DEPLOY_KEY }}
+
+      - name: Newest cef crate
+        id: check
+        run: |
+          pinned=$(sed -n 's/^cef = { version = "=\([^"]*\)".*/\1/p' Cargo.toml)
+          [ -n "$pinned" ] || { echo "::error::no cef = { version = \"=...\" } in Cargo.toml"; exit 1; }
+          latest=$(curl -fsS -A "ghostpane-ci (https://github.com/$GITHUB_REPOSITORY)" https://crates.io/api/v1/crates/cef \
+            | jq -r .crate.max_stable_version)
+          version=${latest%%+*}
+          cef=${latest#*+}
+          echo "pinned $pinned, newest $latest"
+          if [ "$(printf '%s\n%s\n' "$pinned" "$version" | sort -V | tail -1)" = "$pinned" ]; then
+            echo "::notice::cef $pinned is the newest"
+            exit 0
+          fi
+          branch="chore/cef-$version"
+          if git ls-remote --exit-code --heads origin "$branch" > /dev/null; then
+            echo "::notice::$branch exists already"
+            exit 0
+          fi
+          # The Chromium version of this CEF build, from CEF's build index.
+          chromium=$(curl -fsS https://cef-builds.spotifycdn.com/index.json | jq -r --arg v "$cef" \
+            '[.. | objects | select(has("cef_version")) | select(.cef_version | startswith($v + "+")) | .chromium_version] | first // empty')
+          [ -n "$chromium" ] || { echo "::error::CEF $cef is not in CEF's build index"; exit 1; }
+          {
+            echo "update=true"
+            echo "pinned=$pinned"
+            echo "version=$version"
+            echo "cef=$cef"
+            echo "chromium=$chromium"
+            echo "branch=$branch"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.check.outputs.update == 'true'
+
+      - name: Pin it
+        if: steps.check.outputs.update == 'true'
+        env:
+          PINNED: ${{ steps.check.outputs.pinned }}
+          VERSION: ${{ steps.check.outputs.version }}
+          CEF: ${{ steps.check.outputs.cef }}
+          CHROMIUM: ${{ steps.check.outputs.chromium }}
+        run: |
+          sed -i "s/^cef = { version = \"=$PINNED\"/cef = { version = \"=$VERSION\"/" Cargo.toml
+          cargo update -p cef --precise "$VERSION"
+          sed -i -E "s/pinned to \`=[^\`]+\` \(CEF [^,]+, Chromium [^)]+\)/pinned to \`=$VERSION\` (CEF $CEF, Chromium $CHROMIUM)/" CLAUDE.md
+          sed -i -E "s/The CEF [0-9]+ binary distribution/The CEF ${CEF%%.*} binary distribution/" README.md
+          git diff --stat
+          grep -q "=$VERSION\` (CEF $CEF" CLAUDE.md || { echo "::error::CLAUDE.md's CEF line didn't update"; exit 1; }
+
+      # One commit; its message is the pull request's title and description (GitHub fills them in from it).
+      - name: Push the branch
+        id: push
+        if: steps.check.outputs.update == 'true'
+        env:
+          BRANCH: ${{ steps.check.outputs.branch }}
+          VERSION: ${{ steps.check.outputs.version }}
+          CEF: ${{ steps.check.outputs.cef }}
+          CHROMIUM: ${{ steps.check.outputs.chromium }}
+          PINNED: ${{ steps.check.outputs.pinned }}
+        run: |
+          cat > message.txt <<EOF
+          Update CEF to $CEF (Chromium $CHROMIUM)
+
+          The \`cef\` crate $VERSION (from $PINNED) brings CEF $CEF with Chromium $CHROMIUM. Opened by the CEF update workflow.
+
+          - \`Cargo.toml\` and \`Cargo.lock\` pin \`cef\` $VERSION.
+          - CLAUDE.md and README.md name the new versions.
+
+          Before merging (on a Mac; CI builds and tests both platforms):
+
+          - [ ] Build: \`cargo run -p ghostpane-macos-bundle\` downloads the new distribution into \`vendor/cef/<version>/\` (the old one can go).
+          - [ ] Local tests: \`bench/local\` (engine smoke, \`mcp_smoke.py\` with and without \`--http\`, \`viewer_handoff.py\`, \`domain_rules.py\`, \`tab_ownership.py\`, \`shared_service.py\`).
+          - [ ] Fingerprint against the installed Chrome (\`bench/fingerprint/\`): note what changed in \`bench/README.md\`.
+          - [ ] The CEF and Chromium release notes, for anything that touches OSR, input, DevTools or request handling.
+          EOF
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$BRANCH"
+          git commit -qa -F message.txt
+          git push origin "$BRANCH"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Issue
+        if: steps.check.outputs.update == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ steps.check.outputs.branch }}
+          CEF: ${{ steps.check.outputs.cef }}
+          CHROMIUM: ${{ steps.check.outputs.chromium }}
+        run: |
+          {
+            echo "CEF $CEF (Chromium $CHROMIUM) is out. The branch \`$BRANCH\` pins it; CI runs on it."
+            echo
+            echo "**[Open the pull request]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/development...$BRANCH?expand=1)**: its description, with the checklist of what to do on a Mac, comes from the commit."
+            echo
+            echo "Close this issue when the pull request is merged."
+          } > issue.md
+          gh issue create --repo "$GITHUB_REPOSITORY" --title "CEF $CEF (Chromium $CHROMIUM) is out" --body-file issue.md
