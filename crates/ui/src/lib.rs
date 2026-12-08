@@ -185,6 +185,8 @@ pub struct View {
     config: wgpu::SurfaceConfiguration,
     page: Option<PageTexture>,
     uploaded_seq: u64,
+    /// The window is hidden behind others or minimized: nothing is drawn (see `render`).
+    occluded: bool,
     egui: egui::Context,
     egui_input: egui_winit::State,
     egui_renderer: egui_wgpu::Renderer,
@@ -218,6 +220,7 @@ impl View {
             config,
             page: None,
             uploaded_seq: 0,
+            occluded: false,
             egui,
             egui_input,
             egui_renderer,
@@ -264,6 +267,19 @@ impl View {
         }
     }
 
+    /// The window was covered or uncovered (`WindowEvent::Occluded`). While it is covered, the caller doesn't ask for
+    /// redraws; uncovered, it is drawn again with the latest frame.
+    pub fn set_occluded(&mut self, occluded: bool) {
+        self.occluded = occluded;
+        if !occluded {
+            self.window.request_redraw();
+        }
+    }
+
+    pub fn occluded(&self) -> bool {
+        self.occluded
+    }
+
     /// Forgets the uploaded frame, e.g. when the view switches to another tab.
     pub fn invalidate(&mut self) {
         self.uploaded_seq = u64::MAX;
@@ -274,25 +290,32 @@ impl View {
     }
 
     /// Draws the chrome, the page in its rectangle and the agent's marks over it.
+    ///
+    /// The surface texture comes first, the page upload after it: `write_texture` stages the frame until the next
+    /// `queue.submit`, so an upload for a frame that is then skipped stays in memory. A window behind others gets no
+    /// surface texture (Occluded or Timeout) for as long as it stays there, and a page that animates paints 60 frames a
+    /// second, 16 MB each on a Retina display: the staged uploads grew to 42 GB in twelve minutes and hung the Mac.
     pub fn render(&mut self, gpu: &mut Gpu, model: &Model) -> Rendered {
         let mut rendered = Rendered { animating: false, actions: Vec::new() };
-        let frame = model.frame.filter(|f| f.width > 0 && f.height > 0);
-        if let Some(frame) = frame
-            && self.needs_upload(frame)
-        {
-            self.upload(gpu, frame);
-        }
         let surface_texture = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t) => t,
             wgpu::CurrentSurfaceTexture::Suboptimal(t) => {
                 self.surface.configure(&gpu.device, &self.config);
                 t
             }
+            // Not visible now: skip the frame, nothing uploaded; the next one after the window shows again draws.
+            wgpu::CurrentSurfaceTexture::Occluded | wgpu::CurrentSurfaceTexture::Timeout => return rendered,
             _ => {
                 self.surface.configure(&gpu.device, &self.config);
                 return rendered;
             }
         };
+        let frame = model.frame.filter(|f| f.width > 0 && f.height > 0);
+        if let Some(frame) = frame
+            && self.needs_upload(frame)
+        {
+            self.upload(gpu, frame);
+        }
         let target = surface_texture
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());

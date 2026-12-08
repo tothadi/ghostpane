@@ -190,6 +190,12 @@ and the CEF update workflow. Next: M5 (Windows), after the homelab RAM upgrade.
   arrive while its handler isn't installed (with `pump_app_events` that lost mouse presses and releases). The event
   loop must outlive `Engine::shutdown`, which still dispatches native events (without winit's delegate: abort).
 * egui-winit answers `RedrawRequested` with `repaint: true`; don't pass it to egui, or the window redraws forever.
+* `View::render` takes the surface texture before it uploads the page: `queue.write_texture` stages the frame until
+  the next `queue.submit`, and a window behind others or minimized gets no surface texture (`Occluded`, `Timeout`), so
+  an upload before that check stays in memory for good. With an animated page (60 frames a second, 16 MB each on
+  Retina) the service grew to 42 GB in twelve minutes and the Mac hung (watchdog panic, 2026-12-08). Skip such a
+  frame without uploading or reconfiguring; `WindowEvent::Occluded` stops redraws until the window shows again.
+  `bench/local/window_occluded.py` checks it (macOS, needs a display).
 * Control (`Runtime::control`): the user's click, wheel or key on the page in the window takes over
   (`user_takes_control`); the agent's queued input is cancelled (pressed buttons and keys are released) and core
   refuses agent input and navigation (`USER_IN_CONTROL`) until `hand_back` (the button, closing the window, `hide`,
@@ -220,6 +226,10 @@ and the CEF update workflow. Next: M5 (Windows), after the homelab RAM upgrade.
   stale; `view` checks that the address answers.
 * macOS ignores `activateIgnoringOtherApps` since macOS 14: on `show` the window calls `NSApp.activate()` and
   `orderFrontRegardless`, which brings it in front of the app the user works in.
+* macOS activation policy: GhostPane starts as an accessory app (`driver::new_event_loop`, winit's
+  `with_activation_policy`): no Dock icon or menu bar while it runs in the background, which the service does all day.
+  `window::platform::set_window_shown` makes it a regular app while its window is shown and an accessory again when
+  the window closes or hides.
 * Software OSR (`on_paint`, BGRA buffer) is used for now: frames don't depend on a window or GPU device. Page WebGL
   still runs on the real GPU (ANGLE Metal on the Mac). OSR's default background is transparent (alpha 0), so
   `BrowserSettings.background_color` is set to opaque white like Chrome; PNG viewers hide this bug, the window doesn't.
@@ -281,7 +291,8 @@ that window (`screencapture -l <window id>`), never the whole screen (the develo
   `bench/local/viewer_handoff.py` tests a handoff through the remote viewer and the webhook, and
   `bench/local/domain_rules.py` the domain rules, approval and request log, `bench/local/tab_ownership.py` that
   tabs close with their HTTP session and after the idle timeout, `bench/local/shared_service.py` the `mcp --shared`
-  bridge (run them headless). `bench/local/service_check.sh` installs the real launchd or systemd service, uses it
+  bridge (run them headless). `bench/local/window_occluded.py` checks that a hidden window doesn't keep the page's
+  frames (macOS with a display; run it after changes to the window). `bench/local/service_check.sh` installs the real launchd or systemd service, uses it
   and removes it (CI runs it against the packages; locally set `$GHOSTPANE_HOME` to a scratch directory).
 * `bench/fingerprint/run.py [--show] [--check]` compares GhostPane's fingerprint with the installed Chrome (macOS
   or a Linux desktop), fresh profiles each; run it after changes that touch what the page can observe. `--check`

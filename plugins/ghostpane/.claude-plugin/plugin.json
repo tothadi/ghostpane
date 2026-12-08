@@ -1,6 +1,6 @@
 {
   "name": "ghostpane",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "GhostPane's browser tools (through the shared local service) and a skill for using them",
   "author": { "name": "tothadi", "url": "https://github.com/tothadi" },
   "homepage": "https://github.com/tothadi/ghostpane",
