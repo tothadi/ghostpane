@@ -176,7 +176,9 @@ data directory: `~/Library/Application Support/GhostPane` on macOS, `~/.local/sh
 `$GHOSTPANE_HOME`), next to the profiles. `ghostpane service status` shows whether it runs, `ghostpane view` opens
 its viewer, `ghostpane service uninstall` removes it and keeps the data. When a package upgrade replaces the binary,
 the service restarts on the new one; agents connected through `mcp --shared` get a new session (their open tabs are
-gone). Without the service, `mcp --shared` runs a browser of its own on the service's profiles. On a Linux server
+gone). A memory guard keeps a leak from taking the machine down: above `--memory-limit` (by default 40% of the
+machine's memory, between 2 and 8 GB) GhostPane's browser process exits and the service restarts it; above two thirds
+of it the window closes and the webhook gets a `memory` event. Without the service, `mcp --shared` runs a browser of its own on the service's profiles. On a Linux server
 without a desktop, `loginctl enable-linger` keeps the service running without a login session.
 
 `ghostpane mcp [--show] [--profile NAME] [--profiles DIR]` serves the tools over stdio: `open`, `goto`, `snapshot`,

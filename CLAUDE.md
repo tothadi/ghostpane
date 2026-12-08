@@ -196,6 +196,16 @@ and the CEF update workflow. Next: M5 (Windows), after the homelab RAM upgrade.
   Retina) the service grew to 42 GB in twelve minutes and the Mac hung (watchdog panic, 2026-12-08). Skip such a
   frame without uploading or reconfiguring; `WindowEvent::Occluded` stops redraws until the window shows again.
   `bench/local/window_occluded.py` checks it (macOS, needs a display).
+* Memory guard (`crates/cli/src/memguard.rs`, MCP modes): every 2 s the browser process's own footprint
+  (`proc_pid_rusage` phys_footprint on macOS, VmRSS + VmSwap on Linux; renderers are Chromium's business) is compared
+  with `--memory-limit` (default 40% of the machine's memory, 2–8 GB; 0 turns it off). Above two thirds of it the
+  window closes and the webhook gets a `memory` event (once, until it drops to three quarters of that); above the limit
+  the process exits with 70, which the service's launchd agent (`KeepAlive.SuccessfulExit=false`,
+  `ThrottleInterval` 10 s) or systemd unit (`Restart=on-failure`) restarts. Exiting to be restarted (70, or 75 after
+  an upgrade) waits up to 10 s for Chromium's helpers first (`wait_for_children`). After an upgrade on 2026-12-08 the
+  new binary's first launch was killed by macOS ("Code Signature Invalid", "Launch Constraint Violation") and the
+  second one, 30 s later, ran; the cause isn't known yet (old helpers still running, or the first background launch of
+  a new ad-hoc signed binary).
 * Control (`Runtime::control`): the user's click, wheel or key on the page in the window takes over
   (`user_takes_control`); the agent's queued input is cancelled (pressed buttons and keys are released) and core
   refuses agent input and navigation (`USER_IN_CONTROL`) until `hand_back` (the button, closing the window, `hide`,
@@ -292,7 +302,8 @@ that window (`screencapture -l <window id>`), never the whole screen (the develo
   `bench/local/domain_rules.py` the domain rules, approval and request log, `bench/local/tab_ownership.py` that
   tabs close with their HTTP session and after the idle timeout, `bench/local/shared_service.py` the `mcp --shared`
   bridge (run them headless). `bench/local/window_occluded.py` checks that a hidden window doesn't keep the page's
-  frames (macOS with a display; run it after changes to the window). `bench/local/service_check.sh` installs the real launchd or systemd service, uses it
+  frames (macOS with a display; run it after changes to the window). `bench/local/memory_guard.py` checks the
+  memory limit's exit, message, webhook and that no helper outlives it. `bench/local/service_check.sh` installs the real launchd or systemd service, uses it
   and removes it (CI runs it against the packages; locally set `$GHOSTPANE_HOME` to a scratch directory).
 * `bench/fingerprint/run.py [--show] [--check]` compares GhostPane's fingerprint with the installed Chrome (macOS
   or a Linux desktop), fresh profiles each; run it after changes that touch what the page can observe. `--check`
