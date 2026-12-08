@@ -5,13 +5,18 @@
 //! - `meta.json`: start time and profile;
 //! - `actions.jsonl`: finished timeline steps (`t` and `end` in ms since the start);
 //! - `network.jsonl`: captured responses (URL, status, type, size; no bodies);
+//! - `marks.jsonl`: the agent's marks per tab, for the replay's overlay: `pointer` (where the agent's pointer moved,
+//!   or `null` when it's gone), `click` (a press of its button) and `target` (the box of the element a reference
+//!   action aims at), each with `t` in ms since the start and the tab; CSS pixels, like the frames;
 //! - `frames/<ms>-t<tab>.jpg`: each tab's page when it changed, at most every [`FRAME_INTERVAL`].
 //!
 //! The main thread only copies frames into a bounded queue; a writer thread encodes and writes them.
-//! When the queue is full a frame is skipped rather than slowing the browser.
+//! When the queue is full a frame is skipped rather than slowing the browser. Lines (steps, responses, marks) have a
+//! queue and a writer of their own, so a frame being encoded never holds them up; marks are dropped rather than
+//! wait when that queue is full (a stuck disk), steps and responses wait.
 
 use crate::{RawFrame, encode};
-use ghostpane_core::{Runtime, SessionId, TabId};
+use ghostpane_core::{AgentMarks, Runtime, SessionId, TabId};
 use serde_json::json;
 use std::collections::HashMap;
 use std::fs::{self, File};
@@ -22,22 +27,42 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const FRAME_INTERVAL: Duration = Duration::from_millis(500);
 
-enum Item {
-    Frame { t: u64, tab: TabId, raw: RawFrame },
+struct Frame {
+    t: u64,
+    tab: TabId,
+    raw: RawFrame,
+}
+
+enum Line {
     Action(String),
     Net(String),
+    Mark(String),
+}
+
+/// Lines waiting for their writer at most; marks come many to a second while the pointer moves.
+const LINE_QUEUE: usize = 10_000;
+
+/// What of a tab's marks is written already.
+#[derive(Default)]
+struct MarksDone {
+    seq: u64,
+    pointer: Option<(i32, i32)>,
+    click: Option<Instant>,
+    target: Option<Instant>,
 }
 
 pub struct Recorder {
     dir: PathBuf,
     start: Instant,
-    tx: SyncSender<Item>,
+    frames_tx: SyncSender<Frame>,
+    lines_tx: SyncSender<Line>,
     /// Per tab: the last recorded frame's paint sequence and when it was taken.
     frames: HashMap<TabId, (u64, Instant)>,
     /// Timeline steps up to this id are written.
     actions_done: u64,
     /// Per session: how many captured responses are written.
     net_done: HashMap<SessionId, usize>,
+    marks_done: HashMap<TabId, MarksDone>,
 }
 
 impl Recorder {
@@ -50,31 +75,46 @@ impl Recorder {
         fs::write(dir.join("meta.json"), json!({ "started": started, "profile": profile }).to_string())?;
         let actions = BufWriter::new(File::create(dir.join("actions.jsonl"))?);
         let network = BufWriter::new(File::create(dir.join("network.jsonl"))?);
-        let (tx, rx) = sync_channel::<Item>(8);
+        let marks = BufWriter::new(File::create(dir.join("marks.jsonl"))?);
+        let (frames_tx, frames_rx) = sync_channel::<Frame>(8);
         let frames_dir = dir.join("frames");
         std::thread::spawn(move || {
-            let (mut actions, mut network) = (actions, network);
-            for item in rx {
-                let written = match item {
-                    Item::Frame { t, tab, raw } => match encode(&raw) {
-                        Some(jpeg) => fs::write(frames_dir.join(format!("{t:010}-t{tab}.jpg")), jpeg),
-                        None => Ok(()),
-                    },
-                    Item::Action(line) => writeln!(actions, "{line}").and_then(|_| actions.flush()),
-                    Item::Net(line) => writeln!(network, "{line}").and_then(|_| network.flush()),
+            for Frame { t, tab, raw } in frames_rx {
+                if let Some(jpeg) = encode(&raw)
+                    && let Err(e) = fs::write(frames_dir.join(format!("{t:010}-t{tab}.jpg")), jpeg)
+                {
+                    eprintln!("recording: {e}");
+                }
+            }
+        });
+        let (lines_tx, lines_rx) = sync_channel::<Line>(LINE_QUEUE);
+        std::thread::spawn(move || {
+            let (mut actions, mut network, mut marks) = (actions, network, marks);
+            for line in lines_rx {
+                let written = match line {
+                    Line::Action(line) => {
+                        let _ = marks.flush();
+                        writeln!(actions, "{line}").and_then(|_| actions.flush())
+                    }
+                    Line::Net(line) => writeln!(network, "{line}").and_then(|_| network.flush()),
+                    // Pointer moves come many to a second: flushed with the next step.
+                    Line::Mark(line) => writeln!(marks, "{line}"),
                 };
                 if let Err(e) = written {
                     eprintln!("recording: {e}");
                 }
             }
+            let _ = marks.flush();
         });
         Ok(Recorder {
             dir,
             start: Instant::now(),
-            tx,
+            frames_tx,
+            lines_tx,
             frames: HashMap::new(),
             actions_done: 0,
             net_done: HashMap::new(),
+            marks_done: HashMap::new(),
         })
     }
 
@@ -98,7 +138,7 @@ impl Recorder {
                 "id": a.id, "tab": a.tab, "t": self.ms(a.at), "end": now_ms, "tool": a.tool,
                 "detail": a.detail, "reason": a.reason, "error": outcome.as_ref().err(),
             });
-            let _ = self.tx.send(Item::Action(line.to_string()));
+            let _ = self.lines_tx.send(Line::Action(line.to_string()));
             self.actions_done = a.id;
         }
         let sessions: Vec<SessionId> = rt.sessions().map(|s| s.id).collect();
@@ -111,10 +151,14 @@ impl Recorder {
                     "t": now_ms, "session": session, "id": c.id, "tab": c.tab, "method": c.method,
                     "type": c.resource_type, "status": c.status, "mime": c.mime, "bytes": c.body.len(), "url": c.url,
                 });
-                let _ = self.tx.send(Item::Net(line.to_string()));
+                let _ = self.lines_tx.send(Line::Net(line.to_string()));
             }
             *done = store.next_id();
         }
+        for t in rt.tabs() {
+            self.record_marks(t.id, t.marks(), now_ms);
+        }
+        self.marks_done.retain(|tab, _| rt.tab(*tab).is_ok());
         for t in rt.tabs() {
             let frame = t.page().frame.borrow();
             if frame.width == 0 {
@@ -126,7 +170,7 @@ impl Recorder {
             }
             let scale = t.page().viewport.get().map_or(1.0, |vp| vp.scale);
             let raw = RawFrame::copy(&frame, scale);
-            match self.tx.try_send(Item::Frame { t: now_ms, tab: t.id, raw }) {
+            match self.frames_tx.try_send(Frame { t: now_ms, tab: t.id, raw }) {
                 Ok(()) => {
                     self.frames.insert(t.id, (frame.seq, now));
                 }
@@ -134,6 +178,38 @@ impl Recorder {
                 Err(TrySendError::Full(_)) => {}
                 Err(TrySendError::Disconnected(_)) => {}
             }
+        }
+    }
+}
+
+impl Recorder {
+    /// Writes what changed in a tab's marks: the pointer moves at most once a round.
+    fn record_marks(&mut self, tab: TabId, m: &AgentMarks, now_ms: u64) {
+        let start = self.start;
+        let ms = |at: Instant| at.saturating_duration_since(start).as_millis() as u64;
+        let done = self.marks_done.entry(tab).or_default();
+        if done.seq == m.seq {
+            return;
+        }
+        done.seq = m.seq;
+        let mut lines = Vec::new();
+        if m.pointer != done.pointer {
+            done.pointer = m.pointer;
+            lines.push(json!({ "t": now_ms, "tab": tab, "pointer": m.pointer }));
+        }
+        let last_click = done.click;
+        for (at, x, y) in m.clicks.iter().filter(|(at, ..)| last_click.is_none_or(|d| *at > d)) {
+            lines.push(json!({ "t": ms(*at), "tab": tab, "click": [x, y] }));
+            done.click = Some(*at);
+        }
+        if let Some((at, r)) = m.target
+            && done.target != Some(at)
+        {
+            done.target = Some(at);
+            lines.push(json!({ "t": ms(at), "tab": tab, "target": r }));
+        }
+        for line in lines {
+            let _ = self.lines_tx.try_send(Line::Mark(line.to_string()));
         }
     }
 }
