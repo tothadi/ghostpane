@@ -150,7 +150,7 @@ and the CEF update workflow. Next: M5 (Windows), after the homelab RAM upgrade.
   `on_resource_load_complete`, otherwise bodies come out truncated (0 bytes or 64 KB).
 * macOS needs an `.app` bundle with `Chromium Embedded Framework.framework` and helper apps (`ghostpane Helper.app`,
   `… Helper (GPU)`, `(Renderer)`, `(Plugin)`, `(Alerts)`); the same binary is the subprocess entry point on every OS.
-* Fingerprint: measure against installed Chrome with `bench/fingerprint/` before and after any change. Fixed: window
+* Fingerprint: measure against installed Chrome with `bench/fingerprint/run.py` before and after any change. Fixed: window
   geometry, screen, languages, frame rate. Still open (2026-12-03): client-hint brands say only "Chromium" (Chrome
   adds "Google Chrome"); no H.264/AAC/HEVC and no Widevine (prebuilt CEF); no HDR/P3 media queries; speech synthesis
   lists every macOS voice (180) where Chrome lists 19 (seen 2026-12-08, same on CEF 158.0.6 and 158.0.7).
@@ -283,8 +283,10 @@ that window (`screencapture -l <window id>`), never the whole screen (the develo
   tabs close with their HTTP session and after the idle timeout, `bench/local/shared_service.py` the `mcp --shared`
   bridge (run them headless). `bench/local/service_check.sh` installs the real launchd or systemd service, uses it
   and removes it (CI runs it against the packages; locally set `$GHOSTPANE_HOME` to a scratch directory).
-* `bench/fingerprint/` compares GhostPane's fingerprint with installed Chrome (local only); run it after changes
-  that touch what the page can observe.
+* `bench/fingerprint/run.py [--show] [--check]` compares GhostPane's fingerprint with the installed Chrome (macOS
+  or a Linux desktop), fresh profiles each; run it after changes that touch what the page can observe. `--check`
+  fails on a difference `bench/fingerprint/expected.json` doesn't list (with a reason per entry); CI runs it on the
+  macOS runner's preinstalled Chrome. Keep `expected.json` in step with the "Still open" list above.
 * Hit real sites sparingly (a handful of requests, no loops), especially protected ones: getting rate limited or
   flagged spoils the benchmark.
 * Benchmark baseline is the installed Google Chrome; results go into `bench/README.md` as a table.

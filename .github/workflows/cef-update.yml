@@ -51,16 +51,31 @@ jobs:
             echo "::notice::$branch exists already"
             exit 0
           fi
-          # The Chromium version of this CEF build, from CEF's build index.
-          chromium=$(curl -fsS https://cef-builds.spotifycdn.com/index.json | jq -r --arg v "$cef" \
-            '[.. | objects | select(has("cef_version")) | select(.cef_version | startswith($v + "+")) | .chromium_version] | first // empty')
-          [ -n "$chromium" ] || { echo "::error::CEF $cef is not in CEF's build index"; exit 1; }
+          # From CEF's build index: the full version strings of the pinned and the new build
+          # (158.0.7+g8900448+chromium-158.0.8127.108), for the Chromium version and CEF's commits in between.
+          index=$(curl -fsS https://cef-builds.spotifycdn.com/index.json)
+          full() {
+            jq -r --arg v "$1" '[.. | objects | select(has("cef_version")) | .cef_version
+              | select(startswith($v + "+"))] | first // empty' <<< "$index"
+          }
+          new_full=$(full "$cef")
+          [ -n "$new_full" ] || { echo "::error::CEF $cef is not in CEF's build index"; exit 1; }
+          chromium=${new_full##*+chromium-}
+          old_cef=$(grep -A1 '^name = "cef"$' Cargo.lock | sed -n 's/^version = "[^+]*+\(.*\)"/\1/p')
+          old_full=$(full "$old_cef")
+          commit() { sed -n 's/^[^+]*+g\([0-9a-f]*\)+.*/\1/p' <<< "$1"; }
+          if [ -n "$old_full" ]; then
+            changes="https://github.com/chromiumembedded/cef/compare/$(commit "$old_full")...$(commit "$new_full")"
+          else
+            changes="https://github.com/chromiumembedded/cef/commits/$(commit "$new_full")"
+          fi
           {
             echo "update=true"
             echo "pinned=$pinned"
             echo "version=$version"
             echo "cef=$cef"
             echo "chromium=$chromium"
+            echo "changes=$changes"
             echo "branch=$branch"
           } >> "$GITHUB_OUTPUT"
 
@@ -92,6 +107,7 @@ jobs:
           CEF: ${{ steps.check.outputs.cef }}
           CHROMIUM: ${{ steps.check.outputs.chromium }}
           PINNED: ${{ steps.check.outputs.pinned }}
+          CHANGES: ${{ steps.check.outputs.changes }}
         run: |
           cat > message.txt <<EOF
           Update CEF to $CEF (Chromium $CHROMIUM)
@@ -101,12 +117,14 @@ jobs:
           - \`Cargo.toml\` and \`Cargo.lock\` pin \`cef\` $VERSION.
           - CLAUDE.md and README.md name the new versions.
 
-          Before merging (on a Mac; CI builds and tests both platforms):
+          Before merging:
 
-          - [ ] Build: \`cargo run -p ghostpane-macos-bundle\` downloads the new distribution into \`vendor/cef/$CEF/\`. A distribution directly in \`vendor/cef\` (\`archive.json\` at its top) would be used instead, silently: remove it first. Check that the bundle has CEF $CEF (\`strings\` on its \`Chromium Embedded Framework\` binary); old versioned directories can go.
-          - [ ] Local tests: \`bench/local\` (engine smoke, \`mcp_smoke.py\` with and without \`--http\`, \`viewer_handoff.py\`, \`domain_rules.py\`, \`tab_ownership.py\`, \`shared_service.py\`).
-          - [ ] Fingerprint against the installed Chrome (\`bench/fingerprint/\`): note what changed in \`bench/README.md\`.
-          - [ ] The CEF and Chromium release notes, for anything that touches OSR, input, DevTools or request handling.
+          - [ ] CI passes. It builds and runs the local tests on macOS and Linux, and compares the fingerprint with the macOS runner's Chrome (\`bench/fingerprint/run.py --check\`).
+          - [ ] On a desktop with Google Chrome (macOS, or Linux with a display), on this branch:
+            - Build. The build downloads CEF $CEF into \`vendor/cef/$CEF/\`. A distribution directly in \`vendor/cef\` (\`archive.json\` at its top) would be used instead, silently: remove it first. Check the version in the build with \`strings\` on the \`Chromium Embedded Framework\` binary or \`libcef.so\`; old versioned directories can go.
+            - Run \`python3 bench/fingerprint/run.py --show --check\` against the installed Chrome. Note what changed in \`bench/README.md\`, and in \`bench/fingerprint/expected.json\` with a reason.
+            - Look at the window with \`bench/local\` served: \`ghostpane --show http://127.0.0.1:8765/ < bench/local/select.txt\`. Check the page, the agent's overlay and the native \`<select>\` popups.
+          - [ ] CEF's changes ($CHANGES) and the Chromium release notes, for anything that touches OSR, input, DevTools or request handling.
           EOF
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -126,7 +144,7 @@ jobs:
           {
             echo "CEF $CEF (Chromium $CHROMIUM) is out. The branch \`$BRANCH\` pins it; CI runs on it."
             echo
-            echo "**[Open the pull request]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/development...$BRANCH?expand=1)**: its description, with the checklist of what to do on a Mac, comes from the commit."
+            echo "**[Open the pull request]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/development...$BRANCH?expand=1)**: its description, with the checklist of what CI can't do, comes from the commit."
             echo
             echo "Close this issue when the pull request is merged."
           } > issue.md

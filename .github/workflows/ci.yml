@@ -242,6 +242,12 @@ jobs:
           python3 bench/local/tab_ownership.py "$B"
           python3 bench/local/shared_service.py "$B"
 
+      # Against the runner's Google Chrome (preinstalled), each with a fresh profile: fails when a signal differs that
+      # bench/fingerprint/expected.json doesn't list. The runner isn't a user's Mac (a virtual GPU and display), so
+      # this catches regressions; the comparison on a real machine stays a manual step of a CEF update.
+      - name: Fingerprint against Chrome
+        run: python3 bench/fingerprint/run.py --ghostpane target/bundle/GhostPane.app/Contents/MacOS/ghostpane --check
+
       - uses: ./.github/actions/macos-package
         with:
           setup: "false"

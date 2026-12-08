@@ -1,0 +1,24 @@
+{
+  "_comment": "Signals that may differ between GhostPane and the installed Google Chrome (run.py --check fails on any other), with the reason. 'common' applies everywhere, the OS keys add to it. Remove an entry once GhostPane matches Chrome; add one only with a reason.",
+  "common": {
+    "codec.aac": "prebuilt CEF has no proprietary codecs (the codecs build adds them)",
+    "codec.h264": "prebuilt CEF has no proprietary codecs (the codecs build adds them)",
+    "codec.hevc": "prebuilt CEF has no proprietary codecs (the codecs build adds them)",
+    "eme": "no Widevine in prebuilt CEF",
+    "header.sec-ch-ua": "client-hint brands say only Chromium (the codecs build claims Google Chrome)",
+    "uad.brands": "client-hint brands say only Chromium (the codecs build claims Google Chrome)",
+    "uad.high": "client-hint brands say only Chromium (the codecs build claims Google Chrome)",
+    "perm.camera": "use-fake-ui-for-media-stream=deny reads denied; prompt needs the codecs build's CEF patch",
+    "perm.microphone": "use-fake-ui-for-media-stream=deny reads denied; prompt needs the codecs build's CEF patch",
+    "nav.connection": "the estimated round-trip time varies from run to run",
+    "raf.fps": "a Chrome window in the background is throttled; GhostPane renders at 60 fps off-screen",
+    "window.inner": "GhostPane's viewport is 1280x800 by default; Chrome's window has whatever size it opens with",
+    "window.outer": "GhostPane reports a virtual Chrome window around its viewport, placed and sized its own way"
+  },
+  "macos": {
+    "matchMedia": "no HDR or P3 media queries (CefScreenInfo has no color space)",
+    "screen": "colour depth 24: CEF can't report the display's colour space, and Chrome pairs depth 30 with HDR",
+    "speech.voices": "speechSynthesis lists every macOS voice (180) where Chrome lists 19"
+  },
+  "linux": {}
+}

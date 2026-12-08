@@ -331,8 +331,10 @@ Releases carry the standard variant; each package is 250–350 MB, mostly CEF.
   `v<version>`, and updates the Homebrew tap and the AUR package. The Homebrew recipes' templates are in
   `packaging/homebrew/`.
 - **CEF updates:** every Monday a workflow looks for a newer `cef` crate (CEF follows Chrome stable about every four
-  weeks). When one is out, it pushes a `chore/cef-<version>` branch that pins it (CI tests it) and opens an issue
-  with a link to the pull request, whose checklist covers what needs a Mac: the local tests and the fingerprint.
+  weeks). When one is out, it pushes a `chore/cef-<version>` branch that pins it and opens an issue with a link to
+  the pull request. CI tests it on macOS and Linux and compares its fingerprint with Chrome; the
+  checklist covers the rest, on a desktop with Chrome (macOS or Linux): the fingerprint on a real machine, a look at
+  the window, and CEF's changes.
 
 ### Codecs build (M7, not yet tested)
 
