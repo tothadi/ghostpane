@@ -106,14 +106,14 @@ impl Recorder {
             let Ok(store) = rt.net(session) else { continue };
             let store = store.lock().unwrap();
             let done = self.net_done.entry(session).or_default();
-            for c in store.iter().skip(*done) {
+            for c in store.since(*done) {
                 let line = json!({
                     "t": now_ms, "session": session, "id": c.id, "tab": c.tab, "method": c.method,
                     "type": c.resource_type, "status": c.status, "mime": c.mime, "bytes": c.body.len(), "url": c.url,
                 });
                 let _ = self.tx.send(Item::Net(line.to_string()));
             }
-            *done = store.len();
+            *done = store.next_id();
         }
         for t in rt.tabs() {
             let frame = t.page().frame.borrow();

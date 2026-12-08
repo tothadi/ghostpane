@@ -368,7 +368,7 @@ impl Runtime {
                 id,
                 profile: profile.to_string(),
                 context,
-                net: Arc::new(Mutex::new(Vec::new())),
+                net: Arc::new(Mutex::new(Default::default())),
                 closing: false,
                 ready,
             },
@@ -396,6 +396,13 @@ impl Runtime {
         f: impl FnOnce(&Captured) -> R,
     ) -> Result<R, String> {
         let net = self.net(session)?.lock().unwrap();
+        if id < net.first_id() {
+            return Err(format!(
+                "response {id} is no longer kept: a session keeps its newest {} responses (and up to {} MB of bodies)",
+                ghostpane_engine::browser::NET_MAX_ITEMS,
+                ghostpane_engine::browser::NET_MAX_BYTES / 1024 / 1024
+            ));
+        }
         net.get(id).map(f).ok_or_else(|| format!("no response {id}"))
     }
 
