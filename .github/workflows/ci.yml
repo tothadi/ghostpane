@@ -43,9 +43,13 @@ jobs:
           BEFORE: ${{ github.event.before }}
           EVENT: ${{ github.event_name }}
         run: |
+          # main and development: a merge commit is compared with the head it merges (`HEAD^2`), which CI built and
+          # tested already (a pull request's checks are required). Same code means no macOS build again (on development
+          # the Linux jobs run anyway, see below; on main nothing runs); the release workflow publishes the packages
+          # of the tested run. If development moved on meanwhile, the code differs and CI builds. A plain push is
+          # compared with the commit before it.
           case "$GITHUB_REF_NAME" in
-            main) base=$(git rev-parse -q --verify 'HEAD^2' || echo "$BEFORE") ;;
-            development) base="$BEFORE" ;;
+            main | development) base=$(git rev-parse -q --verify 'HEAD^2' || echo "$BEFORE") ;;
             *) base=$(git merge-base origin/development HEAD 2>/dev/null || true) ;;
           esac
           if [ "$EVENT" != push ] || [ -z "$base" ] || [ "$base" = 0000000000000000000000000000000000000000 ] \
@@ -61,10 +65,13 @@ jobs:
             echo "app=false" >> "$GITHUB_OUTPUT"
           fi
 
+  # On development the Linux jobs always run (Linux runners are plentiful and quick): a merge of code CI tested
+  # already skips only the macOS job, and the development branch's caches, which every new branch starts from, stay
+  # fresh.
   linux:
     name: Linux x64
     needs: changes
-    if: needs.changes.outputs.app == 'true'
+    if: needs.changes.outputs.app == 'true' || github.ref == 'refs/heads/development'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -143,6 +150,18 @@ jobs:
           python3 bench/local/domain_rules.py app/ghostpane
           python3 bench/local/tab_ownership.py app/ghostpane
           python3 bench/local/shared_service.py app/ghostpane
+          python3 bench/local/memory_guard.py app/ghostpane
+
+      # Memory under steady load (bench/perf/soak.py): a minute per scenario with a loose limit, which catches leaks of
+      # a megabyte a second and more past the warm-up's steps; the scheduled soak workflow runs 15 minutes per scenario
+      # with a tight one. The window scenarios need a display and run in the macOS job.
+      - name: Soak (short)
+        env:
+          LD_LIBRARY_PATH: ${{ github.workspace }}/app
+        run: |
+          mkdir -p "$RUNNER_TEMP/logs"
+          python3 bench/perf/soak.py --binary app/ghostpane --duration 60 --max-slope 60 --skip window,occluded \
+            --report "$RUNNER_TEMP/logs/soak.json"
 
       - name: Keep the logs of a failed run
         if: failure()
@@ -157,7 +176,7 @@ jobs:
   linux-package:
     name: Linux package
     needs: changes
-    if: needs.changes.outputs.app == 'true'
+    if: needs.changes.outputs.app == 'true' || github.ref == 'refs/heads/development'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -172,7 +191,7 @@ jobs:
           path: |
             target/package/*.deb
             target/package/*.tar.gz
-          retention-days: ${{ github.ref == 'refs/heads/development' && 30 || 7 }}
+          retention-days: 30
           if-no-files-found: ignore
 
       - name: Keep the logs of a failed run
@@ -241,12 +260,21 @@ jobs:
           python3 bench/local/domain_rules.py "$B"
           python3 bench/local/tab_ownership.py "$B"
           python3 bench/local/shared_service.py "$B"
+          python3 bench/local/memory_guard.py "$B"
 
       # Against the runner's Google Chrome (preinstalled), each with a fresh profile: fails when a signal differs that
       # bench/fingerprint/expected.json doesn't list. The runner isn't a user's Mac (a virtual GPU and display), so
       # this catches regressions; the comparison on a real machine stays a manual step of a CEF update.
       - name: Fingerprint against Chrome
         run: python3 bench/fingerprint/run.py --ghostpane target/bundle/GhostPane.app/Contents/MacOS/ghostpane --check
+
+      # The window under steady load (bench/perf/soak.py): shown, and covered (hiding the app may need a permission
+      # the runner doesn't have; the scenario is skipped then).
+      - name: Soak, window (short)
+        run: |
+          mkdir -p "$RUNNER_TEMP/logs"
+          python3 bench/perf/soak.py --binary target/bundle/GhostPane.app/Contents/MacOS/ghostpane \
+            --only window,occluded --duration 60 --max-slope 60 --report "$RUNNER_TEMP/logs/soak-window.json"
 
       - uses: ./.github/actions/macos-package
         with:
@@ -257,7 +285,7 @@ jobs:
         with:
           name: macos-package
           path: target/package/*.zip
-          retention-days: ${{ github.ref == 'refs/heads/development' && 30 || 7 }}
+          retention-days: 30
           if-no-files-found: ignore
 
       - name: Keep the logs of a failed run

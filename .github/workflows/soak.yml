@@ -1,0 +1,87 @@
+name: Soak
+
+# GhostPane under steady load for a long time (bench/perf/soak.py): 15 minutes per scenario with a tight limit
+# (5 MB/min), which catches the slow leaks the short runs in CI can't tell from a warm-up (10 MB/min is 14 GB a day
+# for the service). Nightly on Linux, but only when development's code changed since the last successful soak (docs
+# don't count, `.github/scripts/touches-app.sh`); by hand always, with another duration if wanted. The window
+# scenarios need a display: CI runs them short on macOS.
+
+on:
+  schedule:
+    - cron: "0 2 * * *"
+  workflow_dispatch:
+    inputs:
+      duration:
+        description: Seconds per scenario
+        default: "900"
+      only:
+        description: Scenarios (comma-separated; empty for all)
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: soak
+  cancel-in-progress: true
+
+jobs:
+  changes:
+    name: Code changed since the last soak
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      run: ${{ steps.check.outputs.run }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: development
+          fetch-depth: 0
+
+      - name: Check
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" != schedule ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          last=$(gh run list --workflow Soak --branch development --status success --limit 1 \
+            --json headSha --jq '.[0].headSha // empty')
+          if [ -n "$last" ] && ! .github/scripts/touches-app.sh "$last"; then
+            echo "::notice::development's code is the same as at the last successful soak ($last): nothing to do"
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  soak:
+    name: Soak (Linux)
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: development
+
+      # Builds the release package, installs the .deb and runs the local tests against it, as CI does.
+      - uses: ./.github/actions/linux-package
+
+      - name: Soak
+        env:
+          DURATION: ${{ inputs.duration || '900' }}
+          ONLY: ${{ inputs.only || '' }}
+        run: |
+          python3 bench/perf/soak.py --binary /usr/bin/ghostpane --duration "$DURATION" --max-slope 5 \
+            --skip window,occluded ${ONLY:+--only "$ONLY"} --report "$RUNNER_TEMP/soak.json"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: soak-report
+          path: ${{ runner.temp }}/soak.json
+          if-no-files-found: ignore

@@ -215,7 +215,71 @@ pub struct Captured {
     pub truncated: bool,
 }
 
-pub type NetStore = Arc<Mutex<Vec<Captured>>>;
+pub type NetStore = Arc<Mutex<NetLog>>;
+
+/// A session's captured responses. Ids count up from 0 and stay valid while the response is kept; the oldest ones go
+/// once the log holds more than [`NET_MAX_ITEMS`] responses or [`NET_MAX_BYTES`] of bodies, so a page that polls for
+/// days can't grow the service without bound. `next_id` is the id the next response gets: "new since" cursors use it.
+#[derive(Default)]
+pub struct NetLog {
+    items: std::collections::VecDeque<Captured>,
+    /// Id of `items[0]`.
+    first: usize,
+    bytes: usize,
+}
+
+/// A session keeps at most this many responses...
+pub const NET_MAX_ITEMS: usize = 2000;
+/// ...and at most this many bytes of bodies.
+pub const NET_MAX_BYTES: usize = 256 * 1024 * 1024;
+
+impl NetLog {
+    /// The id the next response gets; also how many the session has captured so far.
+    pub fn next_id(&self) -> usize {
+        self.first + self.items.len()
+    }
+
+    /// The oldest id still kept.
+    pub fn first_id(&self) -> usize {
+        self.first
+    }
+
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    pub fn get(&self, id: usize) -> Option<&Captured> {
+        self.items.get(id.checked_sub(self.first)?)
+    }
+
+    /// The kept responses with an id of `id` or above.
+    pub fn since(&self, id: usize) -> impl Iterator<Item = &Captured> {
+        self.items.iter().skip(id.saturating_sub(self.first))
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &Captured> {
+        self.items.iter()
+    }
+
+    /// Adds a response under the next id (overwriting `capture.id`) and drops the oldest ones over the limits; the
+    /// newest is always kept. Returns its id.
+    pub fn push(&mut self, mut capture: Captured) -> usize {
+        let id = self.next_id();
+        capture.id = id;
+        self.bytes += capture.body.len();
+        self.items.push_back(capture);
+        while self.items.len() > 1 && (self.items.len() > NET_MAX_ITEMS || self.bytes > NET_MAX_BYTES) {
+            let old = self.items.pop_front().expect("not empty");
+            self.bytes -= old.body.len();
+            self.first += 1;
+        }
+        id
+    }
+}
 
 /// Bodies above this size are cut off (the page still receives the full body).
 const MAX_BODY: usize = 16 * 1024 * 1024;
@@ -731,7 +795,7 @@ wrap_resource_request_handler! {
                 return;
             }
             let mut net = self.net.lock().unwrap();
-            let id = net.len();
+            let id = net.next_id();
             let kind = if is_json(&st.mime) { CaptureKind::Json } else { CaptureKind::Html };
             let _ = self.events.send(EngineEvent::Captured {
                 tab: self.key,
@@ -842,5 +906,68 @@ wrap_response_filter! {
                 ResponseFilterStatus::NEED_MORE_DATA
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod net_log_tests {
+    use super::*;
+
+    fn capture(bytes: usize) -> Captured {
+        Captured {
+            id: usize::MAX,
+            tab: 1,
+            kind: CaptureKind::Json,
+            method: "GET".into(),
+            resource_type: "fetch/xhr",
+            received: bytes as i64,
+            url: "https://example.com/data.json".into(),
+            status: 200,
+            mime: "application/json".into(),
+            body: vec![b'x'; bytes],
+            truncated: false,
+        }
+    }
+
+    #[test]
+    fn ids_count_up_and_stay_valid() {
+        let mut log = NetLog::default();
+        assert_eq!(log.next_id(), 0);
+        for expected in 0..3 {
+            assert_eq!(log.push(capture(10)), expected);
+        }
+        assert_eq!(log.next_id(), 3);
+        assert_eq!(log.get(1).map(|c| c.id), Some(1));
+        assert_eq!(log.since(1).map(|c| c.id).collect::<Vec<_>>(), [1, 2]);
+        assert!(log.get(3).is_none());
+    }
+
+    #[test]
+    fn oldest_go_over_the_count() {
+        let mut log = NetLog::default();
+        for _ in 0..NET_MAX_ITEMS + 5 {
+            log.push(capture(1));
+        }
+        assert_eq!(log.len(), NET_MAX_ITEMS);
+        assert_eq!(log.first_id(), 5);
+        assert_eq!(log.next_id(), NET_MAX_ITEMS + 5);
+        assert!(log.get(4).is_none(), "dropped");
+        assert_eq!(log.get(5).map(|c| c.id), Some(5));
+        // A cursor from before the drop gets what is still kept.
+        assert_eq!(log.since(0).count(), NET_MAX_ITEMS);
+    }
+
+    #[test]
+    fn oldest_go_over_the_bytes_but_the_newest_stays() {
+        let mut log = NetLog::default();
+        let big = NET_MAX_BYTES / 3 + 1;
+        for _ in 0..3 {
+            log.push(capture(big));
+        }
+        assert_eq!(log.len(), 2, "three would be over the byte limit");
+        assert_eq!(log.first_id(), 1);
+        let mut log = NetLog::default();
+        log.push(capture(NET_MAX_BYTES + 1));
+        assert_eq!(log.len(), 1, "a single response over the limit is still kept");
     }
 }

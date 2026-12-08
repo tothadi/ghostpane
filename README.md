@@ -176,7 +176,9 @@ data directory: `~/Library/Application Support/GhostPane` on macOS, `~/.local/sh
 `$GHOSTPANE_HOME`), next to the profiles. `ghostpane service status` shows whether it runs, `ghostpane view` opens
 its viewer, `ghostpane service uninstall` removes it and keeps the data. When a package upgrade replaces the binary,
 the service restarts on the new one; agents connected through `mcp --shared` get a new session (their open tabs are
-gone). Without the service, `mcp --shared` runs a browser of its own on the service's profiles. On a Linux server
+gone). A memory guard keeps a leak from taking the machine down: above `--memory-limit` (by default 40% of the
+machine's memory, between 2 and 8 GB) GhostPane's browser process exits and the service restarts it; above two thirds
+of it the window closes and the webhook gets a `memory` event. Without the service, `mcp --shared` runs a browser of its own on the service's profiles. On a Linux server
 without a desktop, `loginctl enable-linger` keeps the service running without a login session.
 
 `ghostpane mcp [--show] [--profile NAME] [--profiles DIR]` serves the tools over stdio: `open`, `goto`, `snapshot`,
@@ -331,8 +333,8 @@ Releases carry the standard variant; each package is 250–350 MB, mostly CEF.
 - **CI** builds and tests every push on macOS arm64 and Linux x64, including the packages as users install them (the
   `.deb` on a stock Ubuntu, the cask from a local tap).
 - **A release** is a new version merged into `main`: bump `version` in `Cargo.toml` on `development`, then merge
-  `development` into `main`. The release workflow publishes the packages that CI built and tested on `development`
-  for that code (building them only when they're gone), with checksums on GitHub Releases, tags the commit
+  `development` into `main`. The release workflow publishes the packages that CI built and tested for that code
+  (usually on the merged pull request's branch; it builds them only when they're gone), with checksums on GitHub Releases, tags the commit
   `v<version>`, and updates the Homebrew tap and the AUR package. The Homebrew recipes' templates are in
   `packaging/homebrew/`.
 - **CEF updates:** every Monday a workflow looks for a newer `cef` crate (CEF follows Chrome stable about every four

@@ -83,8 +83,9 @@ and the CEF update workflow. Next: M5 (Windows), after the homelab RAM upgrade.
   `plugins/ghostpane/.claude-plugin/plugin.json` (CI checks they match) on a work branch, merge it to
   development and then development to main (a merge commit, never squash: the branches' histories must stay
   shared). Nobody tags by hand: on a push to main whose version has no tag yet, the workflow finds the newest
-  successful CI run on development whose code differs only in docs (`.github/scripts/touches-app.sh`) and publishes
-  its packages (CI keeps development's for 30 days), or builds them through the same composite actions as CI
+  successful CI run (any branch, usually the merged pull request's) whose code differs only in docs
+  (`.github/scripts/touches-app.sh`) and publishes its packages (CI keeps them for 30 days), or builds them through
+  the same composite actions as CI
   (`.github/actions/{linux,macos}-package`) when they're gone. It uploads a draft GitHub release with `SHA256SUMS`,
   pushes the tag over SSH with a deploy key (secret `RELEASE_DEPLOY_KEY`: only admins and deploy keys may create
   `v*` tags, and a personal repository's rulesets can't let GitHub Actions bypass them; nobody moves or deletes
@@ -102,8 +103,10 @@ and the CEF update workflow. Next: M5 (Windows), after the homelab RAM upgrade.
   bypass is per actor type).
 * CI (`.github/workflows/ci.yml`) runs on branch pushes only. macOS runners are scarce (jobs waited 15+ minutes and
   were cancelled "not acquired by Runner"), so macOS is one job (`macOS arm64`: debug app, clippy, tests, then the
-  release app and cask); rerun such a job (`gh run rerun ID --failed`). A merge into main is compared with the
-  development commit it merges and builds nothing when they match.
+  release app and cask); rerun such a job (`gh run rerun ID --failed`). A merge into main or development is
+  compared with the head it merges (`HEAD^2`), which CI tested already (a pull request's checks are required): when
+  the code matches, main builds nothing and development runs only the Linux jobs (quick, and they keep development's
+  caches fresh for new branches); when development moved on meanwhile, it differs and CI builds all.
 * macOS kills (SIGKILL, exit 137, no output) every new launch of a binary that was overwritten in place while an
   older copy still runs, e.g. an agent's MCP server. The bundler therefore deletes the old `.app` first; after a
   rebuild, reconnect running MCP clients (`/mcp` in Claude Code).
@@ -148,6 +151,13 @@ and the CEF update workflow. Next: M5 (Windows), after the homelab RAM upgrade.
   `ResponseFilter::filter` returns `DONE` when no output is pending and `NEED_MORE_DATA` when it is; CEF also calls it
   with empty input between chunks, so an empty call does not mean end of body. Finalize a capture only in
   `on_resource_load_complete`, otherwise bodies come out truncated (0 bytes or 64 KB).
+  The store is a `NetLog` per session (`engine::browser`): ids count up and stay valid while kept, the oldest go above
+  2000 responses or 256 MB of bodies. Use `next_id()` as the "new since" cursor and `since(id)` / `get(id)`, never
+  positions; `network_get` on a dropped id says so.
+* Long-lived state needs a bound (the service runs for weeks): the network store above, the timeline (500 actions),
+  refused hosts (1000), click marks (TTL), pending DevTools calls and domain questions (expire), uncollected operation
+  results in `Host` (10 min), idle-closed tab ids (1000). Give anything new that grows per request, response, tab or
+  frame a limit too, and check it with the memory guard's numbers in mind.
 * macOS needs an `.app` bundle with `Chromium Embedded Framework.framework` and helper apps (`ghostpane Helper.app`,
   `… Helper (GPU)`, `(Renderer)`, `(Plugin)`, `(Alerts)`); the same binary is the subprocess entry point on every OS.
 * Fingerprint: measure against installed Chrome with `bench/fingerprint/run.py` before and after any change. Fixed: window
@@ -196,6 +206,16 @@ and the CEF update workflow. Next: M5 (Windows), after the homelab RAM upgrade.
   Retina) the service grew to 42 GB in twelve minutes and the Mac hung (watchdog panic, 2026-12-08). Skip such a
   frame without uploading or reconfiguring; `WindowEvent::Occluded` stops redraws until the window shows again.
   `bench/local/window_occluded.py` checks it (macOS, needs a display).
+* Memory guard (`crates/cli/src/memguard.rs`, MCP modes): every 2 s the browser process's own footprint
+  (`proc_pid_rusage` phys_footprint on macOS, VmRSS + VmSwap on Linux; renderers are Chromium's business) is compared
+  with `--memory-limit` (default 40% of the machine's memory, 2–8 GB; 0 turns it off). Above two thirds of it the
+  window closes and the webhook gets a `memory` event (once, until it drops to three quarters of that); above the limit
+  the process exits with 70, which the service's launchd agent (`KeepAlive.SuccessfulExit=false`,
+  `ThrottleInterval` 10 s) or systemd unit (`Restart=on-failure`) restarts. Exiting to be restarted (70, or 75 after
+  an upgrade) waits up to 10 s for Chromium's helpers first (`wait_for_children`). After an upgrade on 2026-12-08 the
+  new binary's first launch was killed by macOS ("Code Signature Invalid", "Launch Constraint Violation") and the
+  second one, 30 s later, ran; the cause isn't known yet (old helpers still running, or the first background launch of
+  a new ad-hoc signed binary).
 * Control (`Runtime::control`): the user's click, wheel or key on the page in the window takes over
   (`user_takes_control`); the agent's queued input is cancelled (pressed buttons and keys are released) and core
   refuses agent input and navigation (`USER_IN_CONTROL`) until `hand_back` (the button, closing the window, `hide`,
@@ -292,7 +312,15 @@ that window (`screencapture -l <window id>`), never the whole screen (the develo
   `bench/local/domain_rules.py` the domain rules, approval and request log, `bench/local/tab_ownership.py` that
   tabs close with their HTTP session and after the idle timeout, `bench/local/shared_service.py` the `mcp --shared`
   bridge (run them headless). `bench/local/window_occluded.py` checks that a hidden window doesn't keep the page's
-  frames (macOS with a display; run it after changes to the window). `bench/local/service_check.sh` installs the real launchd or systemd service, uses it
+  frames (macOS with a display; run it after changes to the window). `bench/local/memory_guard.py` checks the
+  memory limit's exit, message, webhook and that no helper outlives it.
+* `bench/perf/soak.py` runs GhostPane under steady load per scenario (idle, animated page, shown and covered window,
+  tab churn, tool loop, polling page, viewer, recording, sessions) and fails on sustained growth of the browser
+  process (slope and late-vs-early median both over `--max-slope`). Memory steps up for the first 2–3 minutes and
+  then levels off, so short runs need a loose limit: CI runs 60 s per scenario at 60 MB/min (Linux without a window,
+  macOS the window ones), the nightly `Soak` workflow 15 minutes at 5 MB/min (only when `development`'s code changed
+  since its last success). Run it after changes to rendering, the
+  window, the viewer or long-lived state (`bench/perf/README.md`). `bench/local/service_check.sh` installs the real launchd or systemd service, uses it
   and removes it (CI runs it against the packages; locally set `$GHOSTPANE_HOME` to a scratch directory).
 * `bench/fingerprint/run.py [--show] [--check]` compares GhostPane's fingerprint with the installed Chrome (macOS
   or a Linux desktop), fresh profiles each; run it after changes that touch what the page can observe. `--check`
