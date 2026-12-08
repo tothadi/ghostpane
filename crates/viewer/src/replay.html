@@ -31,7 +31,11 @@
   .tab.shown::after { content: ""; position: absolute; left: 10px; right: 10px; bottom: 1px; height: 2px;
     background: var(--accent); border-radius: 1px; }
   main { display: flex; align-items: flex-start; justify-content: center; overflow: hidden; background: #0f1114; }
-  #frame { max-width: 100%; max-height: 100%; background: #fff; }
+  #stage { position: relative; max-width: 100%; max-height: 100%; }
+  #frame { display: block; max-width: 100%; max-height: calc(100vh - 84px); background: #fff; }
+  #overlay { position: absolute; left: 0; top: 0; width: 100%; height: 100%; pointer-events: none; }
+  #export { margin-left: auto; }
+  #export:disabled { color: var(--muted); cursor: default; background: transparent; }
   #empty { margin: auto; color: var(--muted); }
   footer { grid-column: 1; display: flex; align-items: center; gap: 12px; padding: 0 12px;
     border-top: 1px solid var(--hairline); }
@@ -69,8 +73,9 @@
   <a href="/recordings">Recordings</a>
   <span id="name"></span>
   <nav id="tabs"></nav>
+  <button id="export" title="Plays the recording with the agent's marks and a caption, and downloads it as a video">Export video</button>
 </header>
-<main><img id="frame" alt="" hidden><div id="empty">Loading</div></main>
+<main><div id="stage"><img id="frame" alt="" hidden><canvas id="overlay"></canvas></div><div id="empty">Loading</div></main>
 <footer>
   <button id="play">Play</button>
   <button id="speed" title="Playback speed">1×</button>
@@ -82,7 +87,8 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
 const name = decodeURIComponent(location.pathname.split("/")[2]);
-let rec = { frames: [], actions: [] };
+let rec = { frames: [], actions: [], marks: [] };
+const ACCENT = "#10b981";
 let tabs = [], tab = null, cursor = 0, duration = 0, playing = false, speed = 1, last = null, shownFile = null;
 
 const fmt = (ms) => { const s = Math.floor(ms / 1000); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
@@ -153,6 +159,7 @@ function seek(ms) {
     img.src = `/recordings/${name}/frames/${frame[2]}`;
     img.hidden = false;
   }
+  drawOverlay();
   const current = rec.actions.reduce((c, a, i) => (a.t <= cursor ? i : c), -1);
   document.querySelectorAll(".row").forEach((r) => {
     const on = Number(r.dataset.i) === current;
@@ -160,6 +167,162 @@ function seek(ms) {
     r.classList.toggle("current", on);
   });
 }
+
+// --- the agent's marks (marks.jsonl), drawn like the live viewer and the window ---------------------------------
+
+// The marks of `forTab` at `ms`: where the pointer is, the clicks of the last 600 ms, the target of the last 2 s.
+function marksAt(ms, forTab) {
+  let pointer = null, target = null;
+  const clicks = [];
+  for (const m of rec.marks || []) {
+    if (m.tab !== forTab || m.t > ms) continue;
+    if ("pointer" in m) pointer = m.pointer;
+    if (m.click && ms - m.t < 600) clicks.push([ms - m.t, m.click[0], m.click[1]]);
+    if (m.target && ms - m.t < 2000) target = [ms - m.t, ...m.target];
+  }
+  return { pointer, clicks, target };
+}
+
+// Draws marks in the frame's CSS pixels; the caller sets the scale.
+function drawMarks(ctx, m) {
+  if (m.target) {
+    const [age, x, y, w, h] = m.target;
+    const t = age / 1000;
+    const alpha = t < 1.4 ? 1 : 1 - (t - 1.4) / 0.6;
+    ctx.globalAlpha = 0.1 * alpha; ctx.fillStyle = ACCENT;
+    ctx.beginPath(); ctx.roundRect(x - 3, y - 3, w + 6, h + 6, 6); ctx.fill();
+    ctx.globalAlpha = alpha; ctx.strokeStyle = ACCENT; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.roundRect(x - 4, y - 4, w + 8, h + 8, 7); ctx.stroke();
+  }
+  for (const [age, x, y] of m.clicks) {
+    const t = age / 600, eased = 1 - Math.pow(1 - t, 3);
+    ctx.globalAlpha = 1 - t; ctx.strokeStyle = ACCENT; ctx.lineWidth = 2.5;
+    ctx.beginPath(); ctx.arc(x, y, 6 + 20 * eased, 0, 2 * Math.PI); ctx.stroke();
+    ctx.fillStyle = ACCENT; ctx.beginPath(); ctx.arc(x, y, 4, 0, 2 * Math.PI); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+  if (m.pointer) pointer(ctx, m.pointer[0], m.pointer[1]);
+}
+
+function pointer(ctx, x, y) {
+  const outline = [[0, 0], [0, 16], [4.3, 12.3], [7.4, 19.2], [10.2, 18], [7.2, 11.3], [11.5, 11.5]];
+  const path = (dx, dy) => {
+    ctx.beginPath();
+    outline.forEach(([px, py], i) => (i ? ctx.lineTo : ctx.moveTo).call(ctx, x + px + dx, y + py + dy));
+    ctx.closePath();
+  };
+  ctx.lineJoin = "round";
+  path(0.8, 1.2); ctx.strokeStyle = "rgba(0, 0, 0, 0.27)"; ctx.lineWidth = 3; ctx.stroke();
+  path(0, 0); ctx.fillStyle = ACCENT; ctx.fill();
+  ctx.strokeStyle = "#fff"; ctx.lineWidth = 1.4; ctx.stroke();
+}
+
+function drawOverlay() {
+  const img = $("frame"), canvas = $("overlay");
+  if (img.hidden || !img.naturalWidth) return;
+  const dpr = window.devicePixelRatio || 1;
+  const w = img.clientWidth, h = img.clientHeight;
+  if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+    canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr);
+  }
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  const s = (w / img.naturalWidth) * dpr;
+  ctx.setTransform(s, 0, 0, s, 0, 0);
+  drawMarks(ctx, marksAt(cursor, tab));
+}
+$("frame").addEventListener("load", drawOverlay);
+window.addEventListener("resize", drawOverlay);
+
+// --- export: the recording played onto a canvas with marks and a caption, recorded by the browser ----------------
+
+// Recording time for output time: pauses without a frame, mark or step longer than 1.5 s are cut to 1.5 s.
+function timeMap(forTab) {
+  const times = [0, duration];
+  rec.frames.filter((f) => f[1] === forTab).forEach((f) => times.push(f[0]));
+  (rec.marks || []).filter((m) => m.tab === forTab).forEach((m) => times.push(m.t));
+  rec.actions.forEach((a) => { times.push(a.t); if (a.end) times.push(a.end); });
+  const ts = [...new Set(times)].sort((a, b) => a - b);
+  const map = [[0, ts[0]]];
+  for (let i = 1; i < ts.length; i++) map.push([map[i - 1][0] + Math.min(ts[i] - ts[i - 1], 1500), ts[i]]);
+  return map; // [output ms, recording ms] pairs
+}
+function recordingTime(map, out) {
+  for (let i = 1; i < map.length; i++) {
+    const [o0, r0] = map[i - 1], [o1, r1] = map[i];
+    if (out <= o1) return o1 === o0 ? r1 : r0 + ((out - o0) / (o1 - o0)) * (r1 - r0);
+  }
+  return map[map.length - 1][1];
+}
+
+function caption(ms) {
+  const done = rec.actions.filter((a) => a.t <= ms);
+  if (!done.length) return "The agent starts";
+  const a = done[done.length - 1];
+  return `step ${rec.actions.indexOf(a) + 1}/${rec.actions.length}  ${a.tool}  –  ${a.reason || a.detail || ""}`.trim();
+}
+
+async function exportVideo() {
+  const button = $("export");
+  const frames = rec.frames.filter((f) => f[1] === tab);
+  if (!frames.length || !window.MediaRecorder) { alert("Nothing to export, or this browser can't record video."); return; }
+  button.disabled = true; pause();
+  button.textContent = "Loading frames";
+  const images = await Promise.all(frames.map(async (f) => {
+    const img = new Image(); img.src = `/recordings/${name}/frames/${f[2]}`;
+    await img.decode(); return [f[0], img];
+  }));
+  const W = images[0][1].naturalWidth, H = images[0][1].naturalHeight, BAR = 52;
+  const canvas = document.createElement("canvas");
+  canvas.width = W; canvas.height = H + BAR;
+  const ctx = canvas.getContext("2d");
+  const type = ["video/mp4;codecs=avc1", "video/mp4", "video/webm;codecs=vp9", "video/webm"]
+    .find((t) => MediaRecorder.isTypeSupported(t));
+  const recorder = new MediaRecorder(canvas.captureStream(30), { mimeType: type, videoBitsPerSecond: 4_000_000 });
+  const chunks = [];
+  recorder.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+  const stopped = new Promise((resolve) => (recorder.onstop = resolve));
+  const map = timeMap(tab), total = map[map.length - 1][0] + 1500;
+  const draw = (out) => {
+    const ms = recordingTime(map, out);
+    let img = images[0][1];
+    for (const [t, i] of images) { if (t <= ms) img = i; else break; }
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.fillStyle = "#18181c"; ctx.fillRect(0, 0, W, H + BAR);
+    ctx.drawImage(img, 0, 0, W, H);
+    ctx.setTransform(W / img.naturalWidth, 0, 0, H / img.naturalHeight, 0, 0);
+    drawMarks(ctx, marksAt(ms, tab));
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.fillStyle = "#f0f0f0"; ctx.font = "22px system-ui, -apple-system, sans-serif"; ctx.textBaseline = "middle";
+    ctx.fillText(caption(ms), 16, H + BAR / 2);
+    const clock = `${(ms / 1000).toFixed(1)} s`;
+    ctx.fillStyle = "#a3aab3"; ctx.font = "18px ui-monospace, Menlo, monospace";
+    ctx.fillText(clock, W - 16 - ctx.measureText(clock).width, H + BAR / 2);
+  };
+  draw(0);
+  recorder.start(250);
+  const t0 = performance.now();
+  await new Promise((resolve) => {
+    const tick = (now) => {
+      const out = Math.min(total, (now - t0) * speed);
+      draw(out);
+      button.textContent = `Exporting ${Math.floor((out / total) * 100)}%`;
+      if (out >= total) resolve(); else requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  });
+  recorder.stop();
+  await stopped;
+  const blob = new Blob(chunks, { type: recorder.mimeType });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `ghostpane-${name}.${recorder.mimeType.startsWith("video/mp4") ? "mp4" : "webm"}`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
+  button.textContent = "Export video"; button.disabled = false;
+}
+$("export").onclick = exportVideo;
 
 function step(now) {
   if (!playing) return;

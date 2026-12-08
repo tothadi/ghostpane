@@ -369,6 +369,7 @@ async fn recording_index(State(app): State<AppState>, UrlPath(name): UrlPath<Str
             "frames": frames.iter().map(|(t, tab, f)| json!([t, tab, f])).collect::<Vec<_>>(),
             "actions": lines("actions.jsonl"),
             "network": lines("network.jsonl"),
+            "marks": lines("marks.jsonl"),
         })
     })
     .await

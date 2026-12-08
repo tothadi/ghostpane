@@ -230,9 +230,15 @@ and the CEF update workflow. Next: M5 (Windows), after the homelab RAM upgrade.
   `user_takes_control`). Touch: a tap clicks, a drag scrolls. Wheel `dy` arrives in browser terms (down positive) and
   is negated for CEF. Without a display, `handoff` needs the viewer (`serve` or `mcp --viewer`).
 * Recording (`crates/viewer/src/record.rs`): one directory per run (`meta.json`, `actions.jsonl`, `network.jsonl`,
-  `frames/<ms>-t<tab>.jpg`). The main thread copies frames into a bounded queue (8) and skips a frame when it's
-  full; a writer thread encodes and writes. Frames don't carry the overlay. The replay routes accept only names and
-  frame files the recorder makes (`valid_name`, `valid_frame`), so paths can't leave the recordings directory.
+  `marks.jsonl`, `frames/<ms>-t<tab>.jpg`). Frames don't carry the overlay; `marks.jsonl` has the agent's marks per
+  tab (each pointer position, clicks, target boxes; CSS pixels like the frames), and the replay page draws them like
+  the live viewer. Frames and lines have separate queues and writers: frames a bounded queue (8, a frame is skipped
+  when it's full), lines (steps, responses, marks) their own (10 000; marks are dropped rather than wait). With one
+  shared queue, sending a mark while JPEG encoding filled it blocked the main thread, which stalled the agent's
+  mouse path and recorded it as jumps. The replay page's "Export video" plays the recording onto a canvas (frame,
+  marks, a caption with the step and time; pauses over 1.5 s cut) and records it with the browser's MediaRecorder
+  (MP4 where supported, else WebM). The replay routes accept only names and frame files the recorder makes
+  (`valid_name`, `valid_frame`), so paths can't leave the recordings directory. `bench/local/recording.py` tests it.
 * Domain rules (`engine::policy`): `on_before_resource_load` asks `Policy::check` on the IO thread (browser requests
   in `GpResourceRequestHandler`, browserless ones such as service workers through the request context's handler).
   Asked requests return `RV_CONTINUE_ASYNC` and keep their `Callback` until `Policy::decide` or `expire` (2 min) on
