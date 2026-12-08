@@ -13,7 +13,8 @@ RUN_DIR/contact RUN_DIR sheet.png chrome ghostpane-hidden ghostpane-shown -- tme
 ```
 
 Keep runs rare: every run hits each site once per setup, and a flagged IP spoils the next run. Other tools:
-[`local/`](local/) is the offline smoke test, [`fingerprint/`](fingerprint/) compares fingerprints with Chrome.
+[`local/`](local/) is the offline smoke test, [`fingerprint/`](fingerprint/) compares fingerprints with Chrome,
+[`perf/`](perf/) is the soak test (memory under steady load).
 
 ## Results
 

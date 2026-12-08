@@ -310,7 +310,14 @@ that window (`screencapture -l <window id>`), never the whole screen (the develo
   tabs close with their HTTP session and after the idle timeout, `bench/local/shared_service.py` the `mcp --shared`
   bridge (run them headless). `bench/local/window_occluded.py` checks that a hidden window doesn't keep the page's
   frames (macOS with a display; run it after changes to the window). `bench/local/memory_guard.py` checks the
-  memory limit's exit, message, webhook and that no helper outlives it. `bench/local/service_check.sh` installs the real launchd or systemd service, uses it
+  memory limit's exit, message, webhook and that no helper outlives it.
+* `bench/perf/soak.py` runs GhostPane under steady load per scenario (idle, animated page, shown and covered window,
+  tab churn, tool loop, polling page, viewer, recording, sessions) and fails on sustained growth of the browser
+  process (slope and late-vs-early median both over `--max-slope`). Memory steps up for the first 2–3 minutes and
+  then levels off, so short runs need a loose limit: CI runs 60 s per scenario at 60 MB/min (Linux without a window,
+  macOS the window ones), the nightly `Soak` workflow 15 minutes at 5 MB/min (only when `development`'s code changed
+  since its last success). Run it after changes to rendering, the
+  window, the viewer or long-lived state (`bench/perf/README.md`). `bench/local/service_check.sh` installs the real launchd or systemd service, uses it
   and removes it (CI runs it against the packages; locally set `$GHOSTPANE_HOME` to a scratch directory).
 * `bench/fingerprint/run.py [--show] [--check]` compares GhostPane's fingerprint with the installed Chrome (macOS
   or a Linux desktop), fresh profiles each; run it after changes that touch what the page can observe. `--check`
