@@ -322,6 +322,11 @@ Releases carry the standard variant; each package is 250–350 MB, mostly CEF.
 - **Linux:** a `.deb` (`sudo apt install ./ghostpane_<version>_amd64.deb`, sets up Chromium's sandbox on Ubuntu),
   `brew install tothadi/tap/ghostpane` (a formula), and a tarball; `ghostpane-bin` on the AUR is prepared but not
   published yet. The same package runs on servers (headless without a display). An own apt repository is M6.
+- **Updates with Homebrew:** `brew upgrade --cask ghostpane` on macOS, `brew upgrade ghostpane` on Linux. The tap has
+  a cask and a formula of the same name, and without `--cask` Homebrew picks the formula, which doesn't install on
+  macOS. Homebrew 7 loads recipes only from taps you trust: installing by the full name (`tothadi/tap/ghostpane`)
+  trusts that recipe. If an upgrade stops with "Refusing to load ... from untrusted tap", run
+  `brew trust tothadi/tap` once. The background service restarts on the new version by itself.
 - **Windows:** a folder with `ghostpane.exe`, once Windows is tested.
 - **CI** builds and tests every push on macOS arm64 and Linux x64, including the packages as users install them (the
   `.deb` on a stock Ubuntu, the cask from a local tap).

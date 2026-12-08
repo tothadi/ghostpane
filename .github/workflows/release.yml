@@ -216,7 +216,7 @@ jobs:
 
           **Install**
 
-          - macOS (Apple Silicon): \`brew install --cask tothadi/tap/ghostpane\`
+          - macOS (Apple Silicon): \`brew install --cask tothadi/tap/ghostpane\`; to upgrade, \`brew upgrade --cask ghostpane\` (if Homebrew refuses an untrusted tap: \`brew trust tothadi/tap\`)
           - Ubuntu, Debian: download \`ghostpane_${VERSION}_amd64.deb\`, then \`sudo apt install ./ghostpane_${VERSION}_amd64.deb\`
           - Linux with Homebrew: \`brew install tothadi/tap/ghostpane\`
           - Other Linux: the tarball runs from its directory; see the README for Chromium's sandbox helper.
