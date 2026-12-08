@@ -333,8 +333,8 @@ Releases carry the standard variant; each package is 250–350 MB, mostly CEF.
 - **CI** builds and tests every push on macOS arm64 and Linux x64, including the packages as users install them (the
   `.deb` on a stock Ubuntu, the cask from a local tap).
 - **A release** is a new version merged into `main`: bump `version` in `Cargo.toml` on `development`, then merge
-  `development` into `main`. The release workflow publishes the packages that CI built and tested on `development`
-  for that code (building them only when they're gone), with checksums on GitHub Releases, tags the commit
+  `development` into `main`. The release workflow publishes the packages that CI built and tested for that code
+  (usually on the merged pull request's branch; it builds them only when they're gone), with checksums on GitHub Releases, tags the commit
   `v<version>`, and updates the Homebrew tap and the AUR package. The Homebrew recipes' templates are in
   `packaging/homebrew/`.
 - **CEF updates:** every Monday a workflow looks for a newer `cef` crate (CEF follows Chrome stable about every four

@@ -83,8 +83,9 @@ and the CEF update workflow. Next: M5 (Windows), after the homelab RAM upgrade.
   `plugins/ghostpane/.claude-plugin/plugin.json` (CI checks they match) on a work branch, merge it to
   development and then development to main (a merge commit, never squash: the branches' histories must stay
   shared). Nobody tags by hand: on a push to main whose version has no tag yet, the workflow finds the newest
-  successful CI run on development whose code differs only in docs (`.github/scripts/touches-app.sh`) and publishes
-  its packages (CI keeps development's for 30 days), or builds them through the same composite actions as CI
+  successful CI run (any branch, usually the merged pull request's) whose code differs only in docs
+  (`.github/scripts/touches-app.sh`) and publishes its packages (CI keeps them for 30 days), or builds them through
+  the same composite actions as CI
   (`.github/actions/{linux,macos}-package`) when they're gone. It uploads a draft GitHub release with `SHA256SUMS`,
   pushes the tag over SSH with a deploy key (secret `RELEASE_DEPLOY_KEY`: only admins and deploy keys may create
   `v*` tags, and a personal repository's rulesets can't let GitHub Actions bypass them; nobody moves or deletes
@@ -102,8 +103,10 @@ and the CEF update workflow. Next: M5 (Windows), after the homelab RAM upgrade.
   bypass is per actor type).
 * CI (`.github/workflows/ci.yml`) runs on branch pushes only. macOS runners are scarce (jobs waited 15+ minutes and
   were cancelled "not acquired by Runner"), so macOS is one job (`macOS arm64`: debug app, clippy, tests, then the
-  release app and cask); rerun such a job (`gh run rerun ID --failed`). A merge into main is compared with the
-  development commit it merges and builds nothing when they match.
+  release app and cask); rerun such a job (`gh run rerun ID --failed`). A merge into main or development is
+  compared with the head it merges (`HEAD^2`), which CI tested already (a pull request's checks are required): when
+  the code matches, main builds nothing and development runs only the Linux jobs (quick, and they keep development's
+  caches fresh for new branches); when development moved on meanwhile, it differs and CI builds all.
 * macOS kills (SIGKILL, exit 137, no output) every new launch of a binary that was overwritten in place while an
   older copy still runs, e.g. an agent's MCP server. The bundler therefore deletes the old `.app` first; after a
   rebuild, reconnect running MCP clients (`/mcp` in Claude Code).
