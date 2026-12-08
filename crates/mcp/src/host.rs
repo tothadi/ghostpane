@@ -4,11 +4,15 @@ use crate::bridge::{ClientId, Reply, Request};
 use base64::Engine as _;
 use ghostpane_core::{Control, Event, OpId, OpOutput, Runtime, SessionId, TabId};
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::time::{Duration, Instant};
 
 /// How often idle tabs are looked for.
 const IDLE_CHECK: Duration = Duration::from_secs(1);
+/// An operation's result waits this long for its client.
+const OP_RESULT_TTL: Duration = Duration::from_secs(600);
+/// Tabs closed for being idle that a late call is still told about.
+const CLOSED_IDLE_MAX: usize = 1000;
 
 /// What to do with a request.
 pub enum Handled {
@@ -23,7 +27,9 @@ pub struct Host {
     default_profile: String,
     size: (u32, u32),
     sessions: HashMap<String, SessionId>,
-    ops: HashMap<OpId, Result<OpOutput, String>>,
+    /// Finished operations until their client collects them (`PollOp`), with when they finished. Results nobody
+    /// collects (the client went away mid-operation) go after [`OP_RESULT_TTL`].
+    ops: HashMap<OpId, (Instant, Result<OpOutput, String>)>,
     /// The MCP client that opened each tab: only it sees and uses the tab, and its tabs close when it goes away.
     /// Tabs nobody opened through MCP (a page's popup) are open to every client.
     owners: HashMap<TabId, ClientId>,
@@ -34,7 +40,8 @@ pub struct Host {
     /// Tabs close after this long without use (`None`: never).
     idle_timeout: Option<Duration>,
     /// Tabs closed for being idle, so a late call gets told why.
-    closed_idle: HashSet<TabId>,
+    /// Tabs closed for being idle (the newest [`CLOSED_IDLE_MAX`]; tab ids only grow).
+    closed_idle: BTreeSet<TabId>,
     last_idle_check: Instant,
 }
 
@@ -51,7 +58,7 @@ impl Host {
             op_owners: HashMap::new(),
             used: HashMap::new(),
             idle_timeout,
-            closed_idle: HashSet::new(),
+            closed_idle: BTreeSet::new(),
             last_idle_check: Instant::now(),
         };
         if let Err(e) = host.session(None) {
@@ -65,7 +72,7 @@ impl Host {
         self.runtime.tick();
         for event in self.runtime.drain_events() {
             if let Event::OpDone { op, result, .. } = event {
-                self.ops.insert(op, result);
+                self.ops.insert(op, (Instant::now(), result));
             }
         }
         if self.last_idle_check.elapsed() >= IDLE_CHECK {
@@ -172,6 +179,8 @@ impl Host {
         self.owners.retain(|tab, _| rt.tab(*tab).is_ok());
         self.used.retain(|tab, _| rt.tab(*tab).is_ok());
         self.op_owners.retain(|_, (_, tab)| rt.tab(*tab).is_ok());
+        let now = Instant::now();
+        self.ops.retain(|_, (done, _)| now.duration_since(*done) < OP_RESULT_TTL);
         let Some(timeout) = self.idle_timeout else { return };
         let now = Instant::now();
         let waiting_for_user = matches!(rt.control(), Control::User { .. })
@@ -188,6 +197,9 @@ impl Host {
             if self.runtime.close_tab(tab).is_ok() {
                 eprintln!("closed tab {tab} after {} s without use", timeout.as_secs());
                 self.closed_idle.insert(tab);
+                if self.closed_idle.len() > CLOSED_IDLE_MAX {
+                    self.closed_idle.pop_first();
+                }
             }
         }
     }
@@ -215,7 +227,7 @@ impl Host {
             Request::OpenTab { profile, url } => {
                 let session = self.session(profile)?;
                 // Responses from before this tab (other tabs of the session) aren't news.
-                let net_before = self.runtime.net(session)?.lock().unwrap().len();
+                let net_before = self.runtime.net(session)?.lock().unwrap().next_id();
                 let tab = self.runtime.open_tab(session, &url, self.size)?;
                 Ok(json!({ "tab": tab, "net_before": net_before }))
             }
@@ -226,7 +238,7 @@ impl Host {
                 rt.type_ref(tab, &reference, &text).map(|op| json!({ "op": op }))
             }
             Request::StartEval { tab, expression } => rt.eval(tab, &expression).map(|op| json!({ "op": op })),
-            Request::PollOp { op } => match self.ops.remove(&op) {
+            Request::PollOp { op } => match self.ops.remove(&op).map(|(_, result)| result) {
                 None => Ok(Value::Null),
                 Some(Err(e)) => Err(e),
                 Some(Ok(OpOutput::Snapshot { text, refs, truncated })) => {
@@ -242,7 +254,7 @@ impl Host {
             Request::Status { tab, since_ms } => {
                 let since = Instant::now().checked_sub(Duration::from_millis(since_ms)).unwrap_or_else(Instant::now);
                 let t = rt.tab(tab)?;
-                let net_count = rt.net(t.session)?.lock().unwrap().len();
+                let net_count = rt.net(t.session)?.lock().unwrap().next_id();
                 // Domain rules: what was refused since the action started, and what waits for the user.
                 let (refused, asking) = match rt.policy() {
                     Some(p) => (
@@ -269,8 +281,7 @@ impl Host {
                 let session = self.session_of(tab)?;
                 let net = self.runtime.net(session)?.lock().unwrap();
                 let items: Vec<Value> = net
-                    .iter()
-                    .skip(since)
+                    .since(since)
                     .filter(|c| self.owners.get(&c.tab).is_none_or(|owner| *owner == client))
                     .filter(|c| url_contains.as_ref().is_none_or(|f| c.url.contains(f.as_str())))
                     .take(limit)
@@ -282,7 +293,8 @@ impl Host {
                         })
                     })
                     .collect();
-                Ok(json!({ "items": items, "total": net.len() }))
+                // `total`: responses captured so far (the next id); `kept`: how many the store still holds.
+                Ok(json!({ "items": items, "total": net.next_id(), "kept": net.len() }))
             }
             Request::NetGet { tab, id } => {
                 let session = self.session_of(tab)?;

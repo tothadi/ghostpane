@@ -148,6 +148,13 @@ and the CEF update workflow. Next: M5 (Windows), after the homelab RAM upgrade.
   `ResponseFilter::filter` returns `DONE` when no output is pending and `NEED_MORE_DATA` when it is; CEF also calls it
   with empty input between chunks, so an empty call does not mean end of body. Finalize a capture only in
   `on_resource_load_complete`, otherwise bodies come out truncated (0 bytes or 64 KB).
+  The store is a `NetLog` per session (`engine::browser`): ids count up and stay valid while kept, the oldest go above
+  2000 responses or 256 MB of bodies. Use `next_id()` as the "new since" cursor and `since(id)` / `get(id)`, never
+  positions; `network_get` on a dropped id says so.
+* Long-lived state needs a bound (the service runs for weeks): the network store above, the timeline (500 actions),
+  refused hosts (1000), click marks (TTL), pending DevTools calls and domain questions (expire), uncollected operation
+  results in `Host` (10 min), idle-closed tab ids (1000). Give anything new that grows per request, response, tab or
+  frame a limit too, and check it with the memory guard's numbers in mind.
 * macOS needs an `.app` bundle with `Chromium Embedded Framework.framework` and helper apps (`ghostpane Helper.app`,
   `… Helper (GPU)`, `(Renderer)`, `(Plugin)`, `(Alerts)`); the same binary is the subprocess entry point on every OS.
 * Fingerprint: measure against installed Chrome with `bench/fingerprint/run.py` before and after any change. Fixed: window

@@ -657,7 +657,12 @@ impl Ghostpane {
             };
             match self.call(req).await {
                 Ok(v) => {
-                    let mut out = format!("{} responses in the store\n", v["total"]);
+                    let (total, kept) = (v["total"].as_u64().unwrap_or(0), v["kept"].as_u64().unwrap_or(0));
+                    let mut out = if kept < total {
+                        format!("{total} responses captured, the newest {kept} kept\n")
+                    } else {
+                        format!("{total} responses in the store\n")
+                    };
                     for i in v["items"].as_array().cloned().unwrap_or_default() {
                         out.push_str(&format!(
                             "#{} {} {} {} B {}{}\n",
