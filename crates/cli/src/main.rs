@@ -8,6 +8,7 @@
 //! The same binary is the CEF subprocess entry point (renderer, GPU, utility helpers).
 
 mod driver;
+mod memguard;
 mod notify;
 mod service;
 mod shared;
@@ -41,7 +42,7 @@ const USAGE: &str = "usage: ghostpane mcp [--shared] [--show] [--profile NAME] [
        ghostpane service install [--listen ADDR] [serve options] | uninstall | status | restart
        (serve, mcp --viewer: [--public-url URL] [--notify-webhook URL [--notify-template JSON]])
        (serve, mcp: [--record DIR] [--allow DOMAIN]... [--deny DOMAIN]... [--approve-new]
-                     [--domain-rules FILE] [--request-log FILE] [--tab-idle-timeout MIN])
+                     [--domain-rules FILE] [--request-log FILE] [--tab-idle-timeout MIN] [--memory-limit MB])
        ghostpane [--show] [--profile NAME] [--profiles DIR] [--size WxH] [URL]
        ghostpane --version
 
@@ -65,6 +66,8 @@ for the answer. --domain-rules FILE keeps the lists (JSON with allow and deny ar
 --request-log FILE logs every request as a JSON line (with --record, by default into the recording).
 Tabs belong to the MCP client (session) that opened them and close when it goes away, or after
 --tab-idle-timeout minutes without use (default 15, 0: never; not while the user has control or a domain waits).
+--memory-limit MB: above it the browser process exits (the service restarts it), above two thirds of it the window
+closes and the webhook gets a `memory` event (default 40% of the machine's memory, 2 to 8 GB; 0: off).
 Profiles live in DIR (default: $GHOSTPANE_PROFILES, else ./profiles).
 
 Commands on stdin, one per line (coordinates in CSS pixels, for the active tab):
@@ -129,6 +132,8 @@ struct Options {
     shared: bool,
     /// `serve --service` (set by `ghostpane service install`): exit when the binary is replaced or removed.
     service: bool,
+    /// `--memory-limit MB` (`None`: from the machine's memory, `Some(0)`: off).
+    memory_limit: Option<u64>,
     profiles: Option<PathBuf>,
     url: String,
     show: bool,
@@ -159,6 +164,7 @@ impl Options {
             tab_idle_timeout: Some(Duration::from_secs(15 * 60)),
             shared: false,
             service: false,
+            memory_limit: None,
             profiles: std::env::var_os("GHOSTPANE_PROFILES").map(PathBuf::from),
             url: "about:blank".into(),
             show: false,
@@ -200,6 +206,10 @@ impl Options {
                     };
                     let secs = secs.ok_or_else(|| format!("bad --tab-idle-timeout {v}"))?;
                     opts.tab_idle_timeout = (secs > 0).then(|| Duration::from_secs(secs));
+                }
+                "--memory-limit" => {
+                    let v = it.next().ok_or("--memory-limit needs megabytes (0: off)")?;
+                    opts.memory_limit = Some(v.parse().map_err(|_| format!("bad --memory-limit {v}"))?);
                 }
                 "--public-url" => opts.public_url = Some(it.next().ok_or("--public-url needs a URL")?),
                 "--notify-webhook" => opts.notify_webhook = Some(it.next().ok_or("--notify-webhook needs a URL")?),
@@ -574,8 +584,14 @@ fn run_mcp(
         link: viewer_link.clone().unwrap_or_default(),
     });
     let exit = Arc::new(std::sync::atomic::AtomicU8::new(0));
+    let memory = memguard::MemoryGuard::new(opts.memory_limit);
+    match &memory {
+        Some(guard) => eprintln!("memory limit: {} MB", guard.limit_mb()),
+        None => eprintln!("memory limit: off"),
+    }
     let app = McpApp {
         exe_watch: opts.service.then(service::ExeWatch::new),
+        memory,
         exit: exit.clone(),
         host: Host::new(runtime, &opts.profile, opts.size, opts.tab_idle_timeout),
         calls,
@@ -596,12 +612,19 @@ fn run_mcp(
     if let Some(path) = serving {
         let _ = std::fs::remove_file(path);
     }
-    ExitCode::from(exit.load(std::sync::atomic::Ordering::Relaxed))
+    let code = exit.load(std::sync::atomic::Ordering::Relaxed);
+    // Exiting to be restarted (an upgrade, the memory limit): the new process starts once the helpers are gone.
+    if code != 0 {
+        memguard::wait_for_children(Duration::from_secs(10));
+    }
+    ExitCode::from(code)
 }
 
 struct McpApp {
     /// `serve --service`: the binary, to exit when an upgrade replaces it.
     exe_watch: Option<service::ExeWatch>,
+    /// The browser process's memory (`--memory-limit`).
+    memory: Option<memguard::MemoryGuard>,
     /// The process's exit code.
     exit: Arc<std::sync::atomic::AtomicU8>,
     host: Host,
@@ -655,6 +678,21 @@ impl McpApp {
             self.exit.store(code, std::sync::atomic::Ordering::Relaxed);
             self.quit();
             return;
+        }
+        if let Some(event) = self.memory.as_mut().and_then(memguard::MemoryGuard::check) {
+            let message = event.describe();
+            eprintln!("{message}");
+            if let Some(notifier) = &self.notifier {
+                notifier.send("memory", &message, None);
+            }
+            match event {
+                memguard::MemoryEvent::Warning { .. } => self.window.hide(),
+                memguard::MemoryEvent::Limit { .. } => {
+                    self.exit.store(memguard::EXIT_MEMORY, std::sync::atomic::Ordering::Relaxed);
+                    self.quit();
+                    return;
+                }
+            }
         }
         self.viewer.publish(&self.host.runtime, self.shown_tab);
         self.apply_viewer_events();

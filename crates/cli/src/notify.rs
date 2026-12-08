@@ -16,8 +16,8 @@ pub struct Notifier {
 }
 
 impl Notifier {
-    /// Sends the notification from a thread of its own; failures are logged. `event` is `handoff`
-    /// or `approval`.
+    /// Sends the notification from a thread of its own; failures are logged. `event` is `handoff`,
+    /// `approval` or `memory` (the memory guard's warning and limit).
     pub fn send(&self, event: &str, message: &str, tab: Option<TabId>) {
         let body = match &self.template {
             Some(t) => fill(t, event, message, &self.link, tab),

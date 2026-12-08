@@ -464,7 +464,7 @@ fn unit_content(command: &[String], dir: &Path) -> Result<String, String> {
     <false/>
   </dict>
   <key>ThrottleInterval</key>
-  <integer>30</integer>
+  <integer>10</integer>
   <key>ProcessType</key>
   <string>Interactive</string>
   <key>StandardOutPath</key>

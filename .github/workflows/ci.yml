@@ -143,6 +143,7 @@ jobs:
           python3 bench/local/domain_rules.py app/ghostpane
           python3 bench/local/tab_ownership.py app/ghostpane
           python3 bench/local/shared_service.py app/ghostpane
+          python3 bench/local/memory_guard.py app/ghostpane
 
       - name: Keep the logs of a failed run
         if: failure()
@@ -241,6 +242,7 @@ jobs:
           python3 bench/local/domain_rules.py "$B"
           python3 bench/local/tab_ownership.py "$B"
           python3 bench/local/shared_service.py "$B"
+          python3 bench/local/memory_guard.py "$B"
 
       # Against the runner's Google Chrome (preinstalled), each with a fresh profile: fails when a signal differs that
       # bench/fingerprint/expected.json doesn't list. The runner isn't a user's Mac (a virtual GPU and display), so
