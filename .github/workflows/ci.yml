@@ -43,9 +43,13 @@ jobs:
           BEFORE: ${{ github.event.before }}
           EVENT: ${{ github.event_name }}
         run: |
+          # main and development: a merge commit is compared with the head it merges (`HEAD^2`), which CI built and
+          # tested already (a pull request's checks are required). Same code means no macOS build again (on development
+          # the Linux jobs run anyway, see below; on main nothing runs); the release workflow publishes the packages
+          # of the tested run. If development moved on meanwhile, the code differs and CI builds. A plain push is
+          # compared with the commit before it.
           case "$GITHUB_REF_NAME" in
-            main) base=$(git rev-parse -q --verify 'HEAD^2' || echo "$BEFORE") ;;
-            development) base="$BEFORE" ;;
+            main | development) base=$(git rev-parse -q --verify 'HEAD^2' || echo "$BEFORE") ;;
             *) base=$(git merge-base origin/development HEAD 2>/dev/null || true) ;;
           esac
           if [ "$EVENT" != push ] || [ -z "$base" ] || [ "$base" = 0000000000000000000000000000000000000000 ] \
@@ -61,10 +65,13 @@ jobs:
             echo "app=false" >> "$GITHUB_OUTPUT"
           fi
 
+  # On development the Linux jobs always run (Linux runners are plentiful and quick): a merge of code CI tested
+  # already skips only the macOS job, and the development branch's caches, which every new branch starts from, stay
+  # fresh.
   linux:
     name: Linux x64
     needs: changes
-    if: needs.changes.outputs.app == 'true'
+    if: needs.changes.outputs.app == 'true' || github.ref == 'refs/heads/development'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -169,7 +176,7 @@ jobs:
   linux-package:
     name: Linux package
     needs: changes
-    if: needs.changes.outputs.app == 'true'
+    if: needs.changes.outputs.app == 'true' || github.ref == 'refs/heads/development'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -184,7 +191,7 @@ jobs:
           path: |
             target/package/*.deb
             target/package/*.tar.gz
-          retention-days: ${{ github.ref == 'refs/heads/development' && 30 || 7 }}
+          retention-days: 30
           if-no-files-found: ignore
 
       - name: Keep the logs of a failed run
@@ -278,7 +285,7 @@ jobs:
         with:
           name: macos-package
           path: target/package/*.zip
-          retention-days: ${{ github.ref == 'refs/heads/development' && 30 || 7 }}
+          retention-days: 30
           if-no-files-found: ignore
 
       - name: Keep the logs of a failed run

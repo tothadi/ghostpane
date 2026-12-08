@@ -1,7 +1,7 @@
 name: Release
 
 # Merging a new version into main releases it. When the version in Cargo.toml has no tag yet, this workflow publishes
-# the packages that CI built and tested on development for the same code (or, when those are gone, builds and tests
+# the packages that CI built and tested for the same code (or, when those are gone, builds and tests
 # them itself), creates the tag v<version> on main with a GitHub release, and updates the Homebrew tap
 # (tothadi/homebrew-tap) and, once configured, the AUR (ghostpane-bin). A push to main without a new version
 # releases nothing.
@@ -70,15 +70,16 @@ jobs:
           fi
           echo "release=true" >> "$GITHUB_OUTPUT"
 
-      # The newest successful CI run on development whose code differs from this commit in docs only, with its
-      # packages still kept (30 days). Its packages were built from this code and passed the tests.
-      - name: Packages tested on development
+      # The newest successful CI run whose code differs from this commit in docs only, with its packages still kept
+      # (30 days). Its packages were built from this code and passed the tests. Usually that is the run of the pull
+      # request's branch: CI doesn't build a merge into development again when it merges exactly that code.
+      - name: Packages tested in CI
         id: tested
         if: steps.version.outputs.release == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          runs=$(gh run list --workflow CI --branch development --event push --status success --limit 50 \
+          runs=$(gh run list --workflow CI --event push --status success --limit 100 \
             --json databaseId,headSha --jq '.[] | "\(.databaseId) \(.headSha)"')
           while read -r id sha; do
             [ -n "$id" ] && git cat-file -e "$sha^{commit}" 2>/dev/null || continue
@@ -88,12 +89,12 @@ jobs:
             names=" $(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/artifacts" \
               --jq '[.artifacts[] | select(.expired | not) | .name] | join(" ")') "
             if [[ "$names" == *" linux-packages "* && "$names" == *" macos-package "* ]]; then
-              echo "Publishing the packages of CI run $id (development at $sha)."
+              echo "Publishing the packages of CI run $id (at $sha)."
               echo "ci_run=$id" >> "$GITHUB_OUTPUT"
               exit 0
             fi
           done <<< "$runs"
-          echo "::notice::no tested packages of this code on development (expired?): building them"
+          echo "::notice::no tested packages of this code (expired?): building them"
 
   linux:
     name: Linux package
