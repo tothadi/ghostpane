@@ -274,8 +274,10 @@ You need:
 - A stable Rust toolchain via [`rustup`](https://rustup.rs).
 - `cmake` and `ninja` on the `PATH`, for CEF's C++ wrapper. To keep them inside the project:
   `python3 -m venv .tools && .tools/bin/pip install cmake ninja && export PATH="$PWD/.tools/bin:$PATH"`.
-- The CEF 158 binary distribution. `.cargo/config.toml` points `CEF_PATH` at `vendor/cef` (gitignored); when it is
-  missing, the first build downloads the distribution into `vendor/cef/<version>/<platform>/` (several hundred MB).
+- The CEF 158 binary distribution. `.cargo/config.toml` points `CEF_PATH` at `vendor/cef` (gitignored); the first
+  build downloads the distribution into `vendor/cef/<version>/<platform>/` (several hundred MB), and a CEF update
+  downloads the new one next to it. Don't unpack a distribution directly into `vendor/cef`: the build would keep using
+  it after an update.
 
 ### macOS
 

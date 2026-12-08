@@ -16,7 +16,7 @@ ghostpane-mcp = { path = "crates/mcp" }
 ghostpane-ui = { path = "crates/ui" }
 ghostpane-viewer = { path = "crates/viewer" }
 # Pinned: CEF follows Chrome stable (~4 weeks); bump deliberately together with vendor/cef.
-cef = { version = "=158.0.0", default-features = false }
+cef = { version = "=158.1.0", default-features = false }
 winit = "0.30"
 wgpu = "30"
 pollster = "0.4"

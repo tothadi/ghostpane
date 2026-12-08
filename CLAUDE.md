@@ -48,9 +48,13 @@ and the CEF update workflow. Next: M5 (Windows), after the homelab RAM upgrade.
 
 ## Engine notes and gotchas
 
-* CEF via the `cef` crate (tauri-apps/cef-rs), pinned to `=158.0.0` (CEF 158.0.6, Chromium 158.0.8127.89).
-  `.cargo/config.toml` points `CEF_PATH` at `vendor/cef` (gitignored, exported CEF distribution) so the build doesn't
-  download it; bump the crate and `vendor/cef` together. CEF follows Chrome stable about every four weeks.
+* CEF via the `cef` crate (tauri-apps/cef-rs), pinned to `=158.1.0` (CEF 158.0.7, Chromium 158.0.8127.108).
+  `.cargo/config.toml` points `CEF_PATH` at `vendor/cef` (gitignored). The build uses `vendor/cef/<CEF version>/`
+  when it exists and downloads the distribution there otherwise. A distribution directly in `vendor/cef`
+  (`archive.json` at its top) is used for any crate version it is not newer than: after a crate bump the build then
+  silently keeps the old CEF (`download-cef`'s `check_archive_json` accepts `archive <= expected`). Keep only the
+  versioned layout, and check the framework's version after a bump (`strings` on the bundle's `Chromium Embedded
+  Framework` binary). CEF follows Chrome stable about every four weeks.
 * cef-rs installs **every** callback of a handler you implement; methods you don't override return the Rust zero
   value, which can differ from CEF's C++ default. Example: `on_before_resource_load` defaults to `RV_CANCEL`, so a
   `ResourceRequestHandler` without that override aborts every request (`ERR_ABORTED`). Check the zero default of each
@@ -148,7 +152,8 @@ and the CEF update workflow. Next: M5 (Windows), after the homelab RAM upgrade.
   `… Helper (GPU)`, `(Renderer)`, `(Plugin)`, `(Alerts)`); the same binary is the subprocess entry point on every OS.
 * Fingerprint: measure against installed Chrome with `bench/fingerprint/` before and after any change. Fixed: window
   geometry, screen, languages, frame rate. Still open (2026-12-03): client-hint brands say only "Chromium" (Chrome
-  adds "Google Chrome"); no H.264/AAC/HEVC and no Widevine (prebuilt CEF); no HDR/P3 media queries.
+  adds "Google Chrome"); no H.264/AAC/HEVC and no Widevine (prebuilt CEF); no HDR/P3 media queries; speech synthesis
+  lists every macOS voice (180) where Chrome lists 19 (seen 2026-12-08, same on CEF 158.0.6 and 158.0.7).
 * Variants (decided 2026-12-03): CI builds and releases the standard variant on prebuilt CEF (Chromium brand, no
   proprietary codecs). The codecs build (custom CEF with proprietary codecs plus our patches: Chrome brands, media
   permission check) is documented in the README for users to build themselves, never distributed (codec patent
