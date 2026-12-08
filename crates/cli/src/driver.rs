@@ -27,7 +27,7 @@ pub trait App: ApplicationHandler {
 /// after the shutdown: CEF still dispatches native events while it shuts down, and winit's
 /// application object needs its delegate for them.
 pub fn run<A: App>(engine: Engine, mut app: A) {
-    let mut event_loop = match EventLoop::new() {
+    let mut event_loop = match new_event_loop() {
         Ok(event_loop) => event_loop,
         Err(e) => {
             eprintln!("no display ({e}): running without a window");
@@ -51,6 +51,19 @@ pub fn run<A: App>(engine: Engine, mut app: A) {
     drop(app);
     engine.shutdown();
     drop(event_loop);
+}
+
+/// macOS: GhostPane starts as an accessory app, without a Dock icon or a menu bar: it runs in the background (the
+/// service runs all day), and the window turns it into a regular app while it is shown (`window::platform`).
+#[cfg(target_os = "macos")]
+fn new_event_loop() -> Result<EventLoop<()>, winit::error::EventLoopError> {
+    use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
+    EventLoop::builder().with_activation_policy(ActivationPolicy::Accessory).build()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn new_event_loop() -> Result<EventLoop<()>, winit::error::EventLoopError> {
+    EventLoop::new()
 }
 
 struct Runner<'a, A> {

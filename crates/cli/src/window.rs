@@ -51,6 +51,7 @@ impl WindowHost {
             .map_or(default_size, |vp| (vp.width, vp.height));
         let (width, height) = View::window_size_for(page, true);
         self.title = window_title(runtime, tab);
+        platform::set_window_shown(true);
         let attrs = platform::attributes(Window::default_attributes())
             .with_title(&self.title)
             .with_inner_size(LogicalSize::new(width, height));
@@ -70,7 +71,9 @@ impl WindowHost {
 
     /// Closes the window; the session keeps running off-screen.
     pub fn hide(&mut self) {
-        self.view = None;
+        if self.view.take().is_some() {
+            platform::set_window_shown(false);
+        }
     }
 
     /// Switches the window to another tab.
@@ -124,6 +127,10 @@ impl WindowHost {
         if title != self.title {
             view.window.set_title(&title);
             self.title = title;
+        }
+        // Covered by other windows or minimized: no redraws until it shows again (`set_occluded` redraws then).
+        if view.occluded() {
+            return;
         }
         let tab_count = runtime.tabs().count();
         let policy_seq = runtime.policy().map_or(0, |p| p.seq());
@@ -182,10 +189,16 @@ impl WindowHost {
             WindowEvent::CloseRequested => {
                 // Closing the window only hides the session, and gives control back to the agent.
                 self.view = None;
+                platform::set_window_shown(false);
                 runtime.hand_back();
                 return true;
             }
             WindowEvent::RedrawRequested => self.redraw(runtime, tab),
+            WindowEvent::Occluded(occluded) => {
+                if let Some(view) = self.view.as_mut() {
+                    view.set_occluded(occluded);
+                }
+            }
             WindowEvent::Resized(size) => {
                 let (Some(view), Some(gpu)) = (self.view.as_mut(), self.gpu.as_ref()) else { return false };
                 view.resize(gpu, size.width, size.height);
@@ -288,13 +301,21 @@ fn window_title(runtime: &Runtime, tab: Option<TabId>) -> String {
 
 #[cfg(target_os = "macos")]
 mod platform {
-    use objc2_app_kit::{NSApplication, NSView};
+    use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSView};
     use objc2_foundation::MainThreadMarker;
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use winit::window::{Window, WindowAttributes};
 
     pub fn attributes(attrs: WindowAttributes) -> WindowAttributes {
         attrs
+    }
+
+    /// GhostPane runs as an accessory app (no Dock icon, no menu bar; see `driver::new_event_loop`) and becomes a
+    /// regular one while its window is shown, so the window has a Dock icon and is in the app switcher.
+    pub fn set_window_shown(shown: bool) {
+        let Some(mtm) = MainThreadMarker::new() else { return };
+        let policy = if shown { NSApplicationActivationPolicy::Regular } else { NSApplicationActivationPolicy::Accessory };
+        NSApplication::sharedApplication(mtm).setActivationPolicy(policy);
     }
 
     /// `show` is a request from the agent while the user works in another app (the terminal, the
@@ -339,6 +360,8 @@ mod platform {
         window.focus_window();
     }
 
+    pub fn set_window_shown(_shown: bool) {}
+
     /// The app icon at 256 px, from the 1024 px brand PNG.
     fn icon() -> Option<Icon> {
         const PNG: &[u8] = include_bytes!("../../../assets/brand/app-icon-1024.png");
@@ -381,4 +404,6 @@ mod platform {
     pub fn bring_to_front(window: &Window) {
         window.focus_window();
     }
+
+    pub fn set_window_shown(_shown: bool) {}
 }
