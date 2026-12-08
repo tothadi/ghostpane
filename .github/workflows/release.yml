@@ -232,9 +232,12 @@ jobs:
           git -C repo push origin "refs/tags/$tag"
           gh release edit "$tag" --draft=false --verify-tag
 
+  # An explicit status check: without one, GitHub skips a job when any job it depends on was skipped, even
+  # indirectly, and the build jobs are skipped whenever CI's packages are published (0.2.0's tap update was lost so).
   homebrew:
     name: Homebrew tap
     needs: [check, publish]
+    if: ${{ !cancelled() && needs.publish.result == 'success' }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -282,7 +285,7 @@ jobs:
   aur:
     name: AUR
     needs: [check, publish]
-    if: github.event_name == 'push'
+    if: ${{ !cancelled() && needs.publish.result == 'success' && github.event_name == 'push' }}
     runs-on: ubuntu-24.04
     env:
       AUR_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
