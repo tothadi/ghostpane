@@ -145,6 +145,17 @@ jobs:
           python3 bench/local/shared_service.py app/ghostpane
           python3 bench/local/memory_guard.py app/ghostpane
 
+      # Memory under steady load (bench/perf/soak.py): a minute per scenario with a loose limit, which catches leaks of
+      # a megabyte a second and more past the warm-up's steps; the scheduled soak workflow runs 15 minutes per scenario
+      # with a tight one. The window scenarios need a display and run in the macOS job.
+      - name: Soak (short)
+        env:
+          LD_LIBRARY_PATH: ${{ github.workspace }}/app
+        run: |
+          mkdir -p "$RUNNER_TEMP/logs"
+          python3 bench/perf/soak.py --binary app/ghostpane --duration 60 --max-slope 60 --skip window,occluded \
+            --report "$RUNNER_TEMP/logs/soak.json"
+
       - name: Keep the logs of a failed run
         if: failure()
         uses: actions/upload-artifact@v4
@@ -249,6 +260,14 @@ jobs:
       # this catches regressions; the comparison on a real machine stays a manual step of a CEF update.
       - name: Fingerprint against Chrome
         run: python3 bench/fingerprint/run.py --ghostpane target/bundle/GhostPane.app/Contents/MacOS/ghostpane --check
+
+      # The window under steady load (bench/perf/soak.py): shown, and covered (hiding the app may need a permission
+      # the runner doesn't have; the scenario is skipped then).
+      - name: Soak, window (short)
+        run: |
+          mkdir -p "$RUNNER_TEMP/logs"
+          python3 bench/perf/soak.py --binary target/bundle/GhostPane.app/Contents/MacOS/ghostpane \
+            --only window,occluded --duration 60 --max-slope 60 --report "$RUNNER_TEMP/logs/soak-window.json"
 
       - uses: ./.github/actions/macos-package
         with:
