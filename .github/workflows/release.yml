@@ -1,19 +1,26 @@
 name: Release
 
-# A version tag on main (v0.1.0) releases GhostPane: builds and tests the packages like CI does, publishes them as a
-# GitHub release, and updates the Homebrew tap (tothadi/homebrew-tap) and, once configured, the AUR (ghostpane-bin).
+# Merging a new version into main releases it. When the version in Cargo.toml has no tag yet, this workflow publishes
+# the packages that CI built and tested on development for the same code (or, when those are gone, builds and tests
+# them itself), creates the tag v<version> on main with a GitHub release, and updates the Homebrew tap
+# (tothadi/homebrew-tap) and, once configured, the AUR (ghostpane-bin). A push to main without a new version
+# releases nothing.
 #
 # Secrets:
 #   HOMEBREW_TAP_TOKEN    fine-grained token with Contents read and write on tothadi/homebrew-tap only (required)
+#   RELEASE_DEPLOY_KEY    private half of the repository's write deploy key "Release workflow: creates v* tags"
+#                         (required): only admins and deploy keys may create v* tags (a ruleset), and GitHub doesn't
+#                         let GitHub Actions bypass a ruleset in a personal repository
 #   AUR_SSH_PRIVATE_KEY   SSH key of the AUR account that maintains ghostpane-bin (optional: the AUR step is
 #                         skipped without it)
+# Nobody may move or delete v* tags (another ruleset).
 #
-# Run by hand (Actions → Release → Run workflow) it is a dry run on any branch: it builds and tests the packages,
+# Run by hand (Actions → Release → Run workflow) it is a dry run on any branch: it finds or builds the packages,
 # fills in the Homebrew recipes and checks the tap token (`git push --dry-run`), but publishes and pushes nothing.
 
 on:
   push:
-    tags: ["v*"]
+    branches: [main]
   workflow_dispatch:
 
 concurrency:
@@ -28,44 +35,70 @@ env:
 
 jobs:
   check:
-    name: Check the tag
+    name: Version and packages
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
     outputs:
       version: ${{ steps.version.outputs.version }}
+      release: ${{ steps.version.outputs.release }}
+      ci_run: ${{ steps.tested.outputs.ci_run }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: Tag, version and branch
+      - name: Version and tag
         id: version
         env:
-          TAG: ${{ github.ref_name }}
-          GH_TOKEN: ${{ github.token }}
           HAS_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN != '' }}
+          HAS_DEPLOY_KEY: ${{ secrets.RELEASE_DEPLOY_KEY != '' }}
         run: |
           version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
           echo "version=$version" >> "$GITHUB_OUTPUT"
           if [ "$GITHUB_EVENT_NAME" != push ]; then
-            echo "::notice::dry run of $version: nothing is published"; exit 0
-          fi
-          if [ "$TAG" != "v$version" ]; then
-            echo "::error::the tag $TAG doesn't match the version in Cargo.toml ($version)"; exit 1
-          fi
-          # Releases come from main only: the tagged commit must be on it.
-          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
-            echo "::error::$TAG ($GITHUB_SHA) is not on main"; exit 1
-          fi
-          if gh release view "$TAG" > /dev/null 2>&1; then
-            echo "::error::the release $TAG exists already"; exit 1
-          fi
-          if [ "$HAS_TAP_TOKEN" != true ]; then
+            echo "::notice::dry run of $version: nothing is published"
+          elif git ls-remote --exit-code --tags origin "refs/tags/v$version" > /dev/null; then
+            echo "::notice::v$version is released already: nothing to release (bump the version to release)"
+            echo "release=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          elif [ "$HAS_TAP_TOKEN" != true ]; then
             echo "::error::the HOMEBREW_TAP_TOKEN secret is not set"; exit 1
+          elif [ "$HAS_DEPLOY_KEY" != true ]; then
+            echo "::error::the RELEASE_DEPLOY_KEY secret is not set"; exit 1
           fi
+          echo "release=true" >> "$GITHUB_OUTPUT"
+
+      # The newest successful CI run on development whose code differs from this commit in docs only, with its
+      # packages still kept (30 days). Its packages were built from this code and passed the tests.
+      - name: Packages tested on development
+        id: tested
+        if: steps.version.outputs.release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          runs=$(gh run list --workflow CI --branch development --event push --status success --limit 50 \
+            --json databaseId,headSha --jq '.[] | "\(.databaseId) \(.headSha)"')
+          while read -r id sha; do
+            [ -n "$id" ] && git cat-file -e "$sha^{commit}" 2>/dev/null || continue
+            if .github/scripts/touches-app.sh "$sha" > /dev/null; then
+              continue
+            fi
+            names=" $(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/artifacts" \
+              --jq '[.artifacts[] | select(.expired | not) | .name] | join(" ")') "
+            if [[ "$names" == *" linux-packages "* && "$names" == *" macos-package "* ]]; then
+              echo "Publishing the packages of CI run $id (development at $sha)."
+              echo "ci_run=$id" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done <<< "$runs"
+          echo "::notice::no tested packages of this code on development (expired?): building them"
 
   linux:
     name: Linux package
     needs: check
+    if: needs.check.outputs.release == 'true' && needs.check.outputs.ci_run == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -75,7 +108,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: linux
+          name: linux-packages
           path: |
             target/package/*.deb
             target/package/*.tar.gz
@@ -92,6 +125,7 @@ jobs:
   macos:
     name: macOS package
     needs: check
+    if: needs.check.outputs.release == 'true' && needs.check.outputs.ci_run == ''
     runs-on: macos-15
     timeout-minutes: 60
     steps:
@@ -101,7 +135,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: macos
+          name: macos-package
           path: target/package/*.zip
           if-no-files-found: error
 
@@ -116,15 +150,37 @@ jobs:
   publish:
     name: GitHub release
     needs: [check, linux, macos]
+    # The builds are skipped when CI's packages are used.
+    if: ${{ !cancelled() && !failure() && needs.check.outputs.release == 'true' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      actions: read
     outputs:
       sha_macos_arm64: ${{ steps.sums.outputs.macos_arm64 }}
       sha_linux_x86_64: ${{ steps.sums.outputs.linux_x86_64 }}
     steps:
-      - uses: actions/download-artifact@v4
+      # Over SSH with the deploy key, which may create the tag; a dry run checks the key this way.
+      - uses: actions/checkout@v4
         with:
+          ssh-key: ${{ secrets.RELEASE_DEPLOY_KEY }}
+          path: repo
+
+      - name: Packages from CI
+        if: needs.check.outputs.ci_run != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ needs.check.outputs.ci_run }}
+        run: |
+          gh run download "$RUN" --repo "$GITHUB_REPOSITORY" -n linux-packages -n macos-package -D ci
+          mkdir dist
+          find ci -type f -exec mv {} dist/ \;
+
+      - name: Packages built here
+        if: needs.check.outputs.ci_run == ''
+        uses: actions/download-artifact@v4
+        with:
+          pattern: "*-package*"
           path: dist
           merge-multiple: true
 
@@ -134,21 +190,27 @@ jobs:
           VERSION: ${{ needs.check.outputs.version }}
         run: |
           cd dist
+          for f in "ghostpane-$VERSION-macos-arm64.zip" "ghostpane-$VERSION-linux-x86_64.tar.gz" \
+            "ghostpane_${VERSION}_amd64.deb"; do
+            [ -f "$f" ] || { echo "::error::$f is missing"; ls -l; exit 1; }
+          done
           ls -l
           sha256sum * > SHA256SUMS
           cat SHA256SUMS
           echo "macos_arm64=$(sha256sum "ghostpane-$VERSION-macos-arm64.zip" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
           echo "linux_x86_64=$(sha256sum "ghostpane-$VERSION-linux-x86_64.tar.gz" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 
-      # A draft first, published once every file is uploaded, so nobody sees a half-uploaded release.
+      # A draft first, then the tag, then the release is published: nobody sees a half-uploaded release, and the tag
+      # (which tells this workflow that the version is released) only appears once every file is uploaded. A draft
+      # left by a failed run is replaced.
       - name: Release
         if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: ${{ github.ref_name }}
           VERSION: ${{ needs.check.outputs.version }}
         run: |
+          tag="v$VERSION"
           cat > notes.md <<EOF
           The standard variant: prebuilt CEF, reports itself as Chromium, no proprietary codecs (see the README).
 
@@ -159,11 +221,16 @@ jobs:
           - Linux with Homebrew: \`brew install tothadi/tap/ghostpane\`
           - Other Linux: the tarball runs from its directory; see the README for Chromium's sandbox helper.
 
-          Then register the MCP server with your agent, e.g. \`claude mcp add ghostpane -- ghostpane mcp --profiles ~/.ghostpane/profiles\`.
+          Then start the background service with \`ghostpane service install\` and connect your agent: in Claude Code, \`/plugin install ghostpane --marketplace tothadi/ghostpane\` (the MCP server and a skill); other clients run \`ghostpane mcp --shared\`.
           EOF
-          gh release create "$TAG" --draft --verify-tag --title "GhostPane $VERSION" \
+          if [ "$(gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null)" = true ]; then
+            gh release delete "$tag" --yes
+          fi
+          gh release create "$tag" --draft --target "$GITHUB_SHA" --title "GhostPane $VERSION" \
             --notes-file notes.md --generate-notes dist/*
-          gh release edit "$TAG" --draft=false
+          git -C repo tag "$tag" "$GITHUB_SHA"
+          git -C repo push origin "refs/tags/$tag"
+          gh release edit "$tag" --draft=false --verify-tag
 
   homebrew:
     name: Homebrew tap

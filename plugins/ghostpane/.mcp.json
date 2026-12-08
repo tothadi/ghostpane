@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "ghostpane": {
+      "command": "ghostpane",
+      "args": ["mcp", "--shared"]
+    }
+  }
+}

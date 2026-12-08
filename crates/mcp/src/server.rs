@@ -33,8 +33,10 @@ const HARD_MAX_CHARS: usize = 30_000;
 #[derive(Clone)]
 pub struct Ghostpane {
     bridge: Bridge,
-    /// One turn at a time per tab, see [`Ghostpane::lock_tab`].
+    /// One turn at a time per tab, see [`Ghostpane::lock_tab`]. Shared by all clients.
     tab_locks: Arc<Mutex<HashMap<TabId, Arc<tokio::sync::Mutex<()>>>>>,
+    /// Tells the host when the last copy of this client's server goes (its session ended).
+    _client: Arc<ClientGuard>,
     #[allow(dead_code, reason = "used by the tool_handler macro")]
     tool_router: ToolRouter<Self>,
 }
@@ -239,9 +241,36 @@ pub struct HandoffArgs {
 #[derive(Deserialize, schemars::JsonSchema)]
 pub struct NoArgs {}
 
+/// Dropped with the last copy of a client's server: the client's tabs close.
+struct ClientGuard(Bridge);
+
+impl Drop for ClientGuard {
+    fn drop(&mut self) {
+        self.0.notify(Request::ClientGone);
+    }
+}
+
 impl Ghostpane {
+    /// The server for one MCP client.
     pub fn new(bridge: Bridge) -> Self {
-        Ghostpane { bridge, tab_locks: Arc::default(), tool_router: Self::tool_router() }
+        let bridge = bridge.for_new_client();
+        Ghostpane {
+            _client: Arc::new(ClientGuard(bridge.clone())),
+            bridge,
+            tab_locks: Arc::default(),
+            tool_router: Self::tool_router(),
+        }
+    }
+
+    /// The server for another client (an HTTP session): its own tabs, the same per-tab locks.
+    pub fn for_new_client(&self) -> Self {
+        let bridge = self.bridge.for_new_client();
+        Ghostpane {
+            _client: Arc::new(ClientGuard(bridge.clone())),
+            bridge,
+            tab_locks: self.tab_locks.clone(),
+            tool_router: Self::tool_router(),
+        }
     }
 
     /// Actions on one tab run one at a time. Agents send tool calls in parallel, and a click aimed

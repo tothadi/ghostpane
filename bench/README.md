@@ -58,4 +58,7 @@ Reading it:
   the same as visible Chrome today). The difference between setups is smaller than one run can show.
 - Hidden and shown behave the same; nothing here points at headless mode.
 - Remaining known differences from Chrome (see `fingerprint/`): client-hint brands, proprietary codecs, camera and
-  microphone permissions read `denied`, no HDR. The codecs build would close the first two.
+  microphone permissions read `denied`, no HDR, and `speechSynthesis.getVoices()` lists every macOS voice (180 against
+  Chrome's 19). The codecs build would close the first two.
+- CEF 158.0.7 (Chromium 158.0.8127.108, 2026-12-08) against Chrome 158.0.8127.108: the same differences as on
+  158.0.6; only the version numbers changed.

@@ -13,13 +13,14 @@ It doesn't remote-control an installed Chrome. It's its own application, written
 what the agent is doing, you open a pane and watch live: which pages it opens, where it clicks, what it types and why.
 You can take over at any moment and hand control back.
 
-> **Status: M3 done, early.** On macOS and Linux (also without a display server) GhostPane runs as an MCP server for
+> **Status: M4 done, early.** On macOS and Linux (also without a display server) GhostPane runs as an MCP server for
 > agents, over stdio or HTTP: off-screen tabs in persistent profiles, page snapshots with references, trusted
 > human-like input, the page's own JSON responses, isolated-world scripts. A window opens and closes on running
 > sessions without restarting them, and a remote viewer shows the same in any browser: the agent's pointer and
 > clicks, a timeline of its steps, takeover and hand-back, and `handoff` when the agent needs you, with webhook
-> notifications. Runs can be recorded and replayed, and domain rules decide which sites pages may reach. Release
-> builds are next (see [Roadmap](#roadmap)).
+> notifications. Runs can be recorded and replayed, and domain rules decide which sites pages may reach. Releases
+> install through Homebrew, a `.deb` or a tarball; a background service shares one browser between agents, each with
+> its own tabs, and a Claude Code plugin connects Claude to it. Windows is next (see [Roadmap](#roadmap)).
 > See [examples/sofascore](examples/sofascore/) for an agent run end to end.
 
 ## Why
@@ -142,20 +143,54 @@ comes in two variants:
 
 ## Usage
 
-Install a release (see [Releases](#releases-m4)) or build from source (see [Building](#building)), then register
-the MCP server with your agent, e.g. Claude Code:
+Install a release (see [Releases](#releases-m4)) or build from source (see [Building](#building)), start the
+background service and connect your agent to it. In Claude Code, the GhostPane plugin does that and adds a skill
+that teaches Claude to use the browser well (snapshots and references, the page's own JSON responses, handoff for
+CAPTCHAs and logins):
 
 ```sh
-claude mcp add ghostpane -- ghostpane mcp --profiles ~/.ghostpane/profiles
-# a build from source, for this project only:
+ghostpane service install
+```
+
+```text
+/plugin install ghostpane --marketplace tothadi/ghostpane
+```
+
+Other MCP clients run `ghostpane mcp --shared` over stdio, e.g. `claude mcp add ghostpane -- ghostpane mcp --shared`.
+A build from source can have a browser of its own for one project:
+
+```sh
 claude mcp add --scope local ghostpane -- \
   "$PWD/target/bundle/GhostPane.app/Contents/MacOS/ghostpane" mcp --profiles "$PWD/profiles"
 ```
+
+The plugin (`plugins/ghostpane`, listed by `.claude-plugin/marketplace.json`) comes from the repository's default
+branch, `development`, so it can be ahead of the latest release; it needs a GhostPane with `ghostpane mcp --shared`.
+
+`ghostpane service install` runs `ghostpane serve` as your user in the background: a launchd agent on macOS, a
+systemd user unit on Linux, started at login and restarted when it fails. Every agent (Claude Code sessions, other
+MCP clients) then shares one browser with its logins: `ghostpane mcp --shared` connects an agent's stdio to the
+service, without starting a browser of its own, and each agent still has its own tabs. The service listens on
+`127.0.0.1:7777` (`--listen ADDR`; other `serve` options such as `--approve-new` are passed on) with a token in its
+data directory: `~/Library/Application Support/GhostPane` on macOS, `~/.local/share/ghostpane` on Linux (or
+`$GHOSTPANE_HOME`), next to the profiles. `ghostpane service status` shows whether it runs, `ghostpane view` opens
+its viewer, `ghostpane service uninstall` removes it and keeps the data. When a package upgrade replaces the binary,
+the service restarts on the new one; agents connected through `mcp --shared` get a new session (their open tabs are
+gone). Without the service, `mcp --shared` runs a browser of its own on the service's profiles. On a Linux server
+without a desktop, `loginctl enable-linger` keeps the service running without a login session.
 
 `ghostpane mcp [--show] [--profile NAME] [--profiles DIR]` serves the tools over stdio: `open`, `goto`, `snapshot`,
 `click`, `type`, `press`, `scroll`, `wait_for`, `network_list`, `network_get`, `page_fetch`, `eval`, `screenshot`,
 `tabs`, `close`, `show`, `hide`, `handoff`. Profiles (cookies, storage) persist in the profiles directory; one GhostPane process
 per directory.
+
+Tabs belong to the agent (MCP client or HTTP session) that opened them: `tabs` lists only the agent's own, another
+agent's tab can't be used, and `network_list` and `network_get` show only the responses of its own tabs. Tabs close
+when their agent disconnects, and after 15 minutes without use (`--tab-idle-timeout MIN`, 0 for never), so a forgotten
+tab doesn't hold memory. Nothing times out while the user has control or a domain waits for approval. Agents on the
+same profile still share its cookies and storage (that is how they share logins), and the window and the viewer show
+every tab. This keeps agents from mixing up each other's work; it is not a security boundary between agents running
+as the same user.
 
 Actions take an optional `reason` ("Decline cookies"). The window (`show`) has the open tabs on top and the agent's
 timeline on the right: each step with its reason, the element it acted on and whether it failed. Over the page, the
@@ -224,7 +259,7 @@ Planned: a one-shot `fetch` with extraction.
 | **M1** Core and MCP (stdio) ✅ | Sessions, tabs, profiles, input, network store, snapshots with references, action results, in-page fetch. End-to-end example: sofascore player statistics as JSON. |
 | **M2** Window UI ✅ | Show and hide on running sessions, overlay, action timeline, takeover and hand-back. |
 | **M3** Remote viewer and MCP over HTTP ✅ | MCP over HTTP; live view in a browser for headless servers, with takeover and `handoff`; handoff notifications (webhook); recording and replay; domain allow and deny lists with approval for new domains, and a request log. |
-| **M4** Packaging and CI | CI on every push (macOS and Linux). Release binaries of the standard variant on GitHub: macOS through a Homebrew tap (ad-hoc signed), Linux as a `.deb` (sets up Chromium's sandbox), an AUR package (`ghostpane-bin`), a Homebrew formula and a tarball (rpath, `.desktop` file and icon; one package for desktops and servers). CEF update workflow. |
+| **M4** Packaging and CI ✅ | CI on every push (macOS and Linux). Release binaries of the standard variant on GitHub: macOS through a Homebrew tap (ad-hoc signed), Linux as a `.deb` (sets up Chromium's sandbox), an AUR package (`ghostpane-bin`), a Homebrew formula and a tarball (rpath, `.desktop` file and icon; one package for desktops and servers). Tabs owned by the agent that opened them, with an idle timeout; a local service (`ghostpane service`, launchd or systemd) that agents share, and a Claude Code plugin with a skill. CEF update workflow. |
 | **M5** Windows | The port (CEF start-up, the app folder, display information, the window and takeover), a package with `ghostpane.exe`, and CI on Windows x64. Waits for a Windows test machine. |
 | **M6** Own apt repository | A signed apt repository, so `apt upgrade` brings new versions. |
 | **M7** Codecs build | Patches for a custom CEF with proprietary codecs (Google Chrome client-hint brands, media permissions that prompt instead of deny), a `codecs` build switch in GhostPane, a local build and test against installed Chrome (fingerprint, H.264/AAC playback), and tested build instructions. Never released (codec patent licensing); a Linux build needs a machine with 16 GB or more of RAM. |
@@ -239,8 +274,10 @@ You need:
 - A stable Rust toolchain via [`rustup`](https://rustup.rs).
 - `cmake` and `ninja` on the `PATH`, for CEF's C++ wrapper. To keep them inside the project:
   `python3 -m venv .tools && .tools/bin/pip install cmake ninja && export PATH="$PWD/.tools/bin:$PATH"`.
-- The CEF 158 binary distribution. `.cargo/config.toml` points `CEF_PATH` at `vendor/cef` (gitignored); when it is
-  missing, the first build downloads the distribution into `vendor/cef/<version>/<platform>/` (several hundred MB).
+- The CEF 158 binary distribution. `.cargo/config.toml` points `CEF_PATH` at `vendor/cef` (gitignored); the first
+  build downloads the distribution into `vendor/cef/<version>/<platform>/` (several hundred MB), and a CEF update
+  downloads the new one next to it. Don't unpack a distribution directly into `vendor/cef`: the build would keep using
+  it after an update.
 
 ### macOS
 
@@ -288,9 +325,16 @@ Releases carry the standard variant; each package is 250–350 MB, mostly CEF.
 - **Windows:** a folder with `ghostpane.exe`, once Windows is tested.
 - **CI** builds and tests every push on macOS arm64 and Linux x64, including the packages as users install them (the
   `.deb` on a stock Ubuntu, the cask from a local tap).
-- **A release** is a `v<version>` tag on `main` matching the version in `Cargo.toml`. The release workflow builds and
-  tests the packages again, publishes them with their checksums on GitHub Releases, and updates the Homebrew tap and
-  the AUR package. The Homebrew recipes' templates are in `packaging/homebrew/`.
+- **A release** is a new version merged into `main`: bump `version` in `Cargo.toml` on `development`, then merge
+  `development` into `main`. The release workflow publishes the packages that CI built and tested on `development`
+  for that code (building them only when they're gone), with checksums on GitHub Releases, tags the commit
+  `v<version>`, and updates the Homebrew tap and the AUR package. The Homebrew recipes' templates are in
+  `packaging/homebrew/`.
+- **CEF updates:** every Monday a workflow looks for a newer `cef` crate (CEF follows Chrome stable about every four
+  weeks). When one is out, it pushes a `chore/cef-<version>` branch that pins it and opens an issue with a link to
+  the pull request. CI tests it on macOS and Linux and compares its fingerprint with Chrome; the
+  checklist covers the rest, on a desktop with Chrome (macOS or Linux): the fingerprint on a real machine, a look at
+  the window, and CEF's changes.
 
 ### Codecs build (M7, not yet tested)
 

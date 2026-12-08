@@ -4,25 +4,37 @@ description: >
   (the zip as a file:// URL) and runs the local tests against it as a user would: the `ghostpane` symlink on the
   PATH, the quarantine cleared. Used by CI and by the release workflow.
 
+inputs:
+  setup:
+    description: >
+      Install the build tools and the Rust toolchain and restore the caches. "false" when the job has done that
+      already (CI's macOS job builds and tests the debug app first).
+    default: "true"
+
 runs:
   using: composite
   steps:
     - name: Build tools
+      if: inputs.setup == 'true'
       shell: bash
       run: brew install ninja
 
     - uses: dtolnay/rust-toolchain@stable
+      if: inputs.setup == 'true'
 
     - uses: Swatinem/rust-cache@v2
+      if: inputs.setup == 'true'
       with:
         key: release
 
     - name: CEF version
+      if: inputs.setup == 'true'
       id: cef
       shell: bash
       run: echo "version=$(grep -A1 '^name = "cef"$' Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p')" >> "$GITHUB_OUTPUT"
 
     - uses: actions/cache@v4
+      if: inputs.setup == 'true'
       with:
         path: vendor/cef
         key: cef-${{ runner.os }}-${{ runner.arch }}-${{ steps.cef.outputs.version }}
@@ -52,6 +64,7 @@ runs:
         brew tap ghostpane-ci/tap "$tap"
         brew install --cask ghostpane-ci/tap/ghostpane
         ls -l "$(which ghostpane)"
+        [ "$(ghostpane --version)" = "ghostpane $version" ] || { echo "::error::ghostpane --version: $(ghostpane --version)"; exit 1; }
         if xattr -p com.apple.quarantine /Applications/GhostPane.app 2>/dev/null; then
           echo "::error::the quarantine is still set"; exit 1
         fi
@@ -69,3 +82,9 @@ runs:
         python3 bench/local/mcp_smoke.py --http "$B"
         python3 bench/local/viewer_handoff.py "$B"
         python3 bench/local/domain_rules.py "$B"
+
+    - name: Service (launchd agent)
+      shell: bash
+      env:
+        GHOSTPANE_HOME: ${{ runner.temp }}/ghostpane-home
+      run: bench/local/service_check.sh "$(which ghostpane)"

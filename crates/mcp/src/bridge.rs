@@ -3,11 +3,14 @@
 //! polling, so the main thread never blocks.
 
 use serde_json::Value;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use tokio::sync::oneshot;
 
 pub type TabId = u32;
 pub type Reply = Result<Value, String>;
+/// One MCP client (a stdio connection or an HTTP session): the tabs it opens are its own.
+pub type ClientId = u64;
 
 #[derive(Debug)]
 pub enum Request {
@@ -51,11 +54,45 @@ pub enum Request {
     /// Shows the window with the agent's request and gives the user control (window host).
     Handoff { tab: Option<TabId>, message: String },
     Hide,
-    /// The MCP client went away.
+    /// One MCP client went away (its HTTP session ended): its tabs close.
+    ClientGone,
+    /// The MCP client went away (stdio): GhostPane quits.
     Shutdown,
 }
 
+impl Request {
+    /// The tab the request is about, if any.
+    pub fn tab(&self) -> Option<TabId> {
+        match self {
+            Request::Goto { tab, .. }
+            | Request::StartSnapshot { tab }
+            | Request::StartClickRef { tab, .. }
+            | Request::StartTypeRef { tab, .. }
+            | Request::StartEval { tab, .. }
+            | Request::Type { tab, .. }
+            | Request::Press { tab, .. }
+            | Request::Scroll { tab, .. }
+            | Request::Status { tab, .. }
+            | Request::NetList { tab, .. }
+            | Request::NetGet { tab, .. }
+            | Request::Screenshot { tab }
+            | Request::Close { tab } => Some(*tab),
+            Request::ActionBegin { tab, .. } | Request::Show { tab } | Request::Handoff { tab, .. } => *tab,
+            Request::OpenTab { .. }
+            | Request::PollOp { .. }
+            | Request::Tabs
+            | Request::ActionEnd { .. }
+            | Request::Control
+            | Request::HandBack
+            | Request::Hide
+            | Request::ClientGone
+            | Request::Shutdown => None,
+        }
+    }
+}
+
 pub struct Call {
+    pub client: ClientId,
     pub request: Request,
     pub reply: oneshot::Sender<Reply>,
 }
@@ -63,23 +100,33 @@ pub struct Call {
 #[derive(Clone)]
 pub struct Bridge {
     tx: mpsc::Sender<Call>,
+    client: ClientId,
 }
+
+static NEXT_CLIENT: AtomicU64 = AtomicU64::new(1);
 
 impl Bridge {
     pub async fn call(&self, request: Request) -> Reply {
         let (reply, rx) = oneshot::channel();
-        self.tx.send(Call { request, reply }).map_err(|_| "GhostPane is shutting down".to_string())?;
+        self.tx
+            .send(Call { client: self.client, request, reply })
+            .map_err(|_| "GhostPane is shutting down".to_string())?;
         rx.await.map_err(|_| "GhostPane is shutting down".to_string())?
     }
 
     /// Fire and forget (used for shutdown).
     pub fn notify(&self, request: Request) {
         let (reply, _) = oneshot::channel();
-        let _ = self.tx.send(Call { request, reply });
+        let _ = self.tx.send(Call { client: self.client, request, reply });
+    }
+
+    /// The same channel for a new MCP client.
+    pub fn for_new_client(&self) -> Bridge {
+        Bridge { tx: self.tx.clone(), client: NEXT_CLIENT.fetch_add(1, Ordering::Relaxed) }
     }
 }
 
 pub fn channel() -> (Bridge, mpsc::Receiver<Call>) {
     let (tx, rx) = mpsc::channel();
-    (Bridge { tx }, rx)
+    (Bridge { tx, client: 0 }, rx)
 }

@@ -3,14 +3,16 @@
 GhostPane: an agent-first web browser in Rust, Chromium embedded via CEF, headless by default with a live view and
 user takeover on demand. **Read [README.md](README.md) first**: goals, architecture, roadmap.
 
-Status (2026-12-07): M3 done. `ghostpane mcp` serves the browser tools to agents over stdio on macOS arm64 and Linux
+Status (2026-12-07): M4 done. `ghostpane mcp` serves the browser tools to agents over stdio on macOS arm64 and Linux
 x86_64 (also without a display): sessions per profile, tabs, snapshots with references, human-like host input,
 network store, isolated-world eval; end-to-end run in `examples/sofascore/`. M0 benchmark and fingerprint results are
 in `bench/`; Windows is moved to M5. M2 (window UI): native `<select>` popups, an overlay with the agent's pointer,
 clicks and target, a tab strip, the agent's timeline (MCP tools take an optional `reason`), takeover and hand-back,
 and the `handoff` tool. M3: MCP over HTTP (`ghostpane serve`), the remote viewer with takeover, `handoff` without a
 display, webhook notifications, recording and replay (`--record DIR`), domain rules with approval and a request log.
-Next: M4 (packaging and CI).
+M4: CI on macOS and Linux, releases on merge to main (Homebrew cask and formula, `.deb`, tarball; AUR prepared),
+tabs per agent with an idle timeout, the local service (`ghostpane service`, `mcp --shared`), the Claude Code plugin
+and the CEF update workflow. Next: M5 (Windows), after the homelab RAM upgrade.
 
 ## Working with developers
 
@@ -46,9 +48,13 @@ Next: M4 (packaging and CI).
 
 ## Engine notes and gotchas
 
-* CEF via the `cef` crate (tauri-apps/cef-rs), pinned to `=158.0.0` (CEF 158.0.6, Chromium 158.0.8127.89).
-  `.cargo/config.toml` points `CEF_PATH` at `vendor/cef` (gitignored, exported CEF distribution) so the build doesn't
-  download it; bump the crate and `vendor/cef` together. CEF follows Chrome stable about every four weeks.
+* CEF via the `cef` crate (tauri-apps/cef-rs), pinned to `=158.1.0` (CEF 158.0.7, Chromium 158.0.8127.108).
+  `.cargo/config.toml` points `CEF_PATH` at `vendor/cef` (gitignored). The build uses `vendor/cef/<CEF version>/`
+  when it exists and downloads the distribution there otherwise. A distribution directly in `vendor/cef`
+  (`archive.json` at its top) is used for any crate version it is not newer than: after a crate bump the build then
+  silently keeps the old CEF (`download-cef`'s `check_archive_json` accepts `archive <= expected`). Keep only the
+  versioned layout, and check the framework's version after a bump (`strings` on the bundle's `Chromium Embedded
+  Framework` binary). CEF follows Chrome stable about every four weeks.
 * cef-rs installs **every** callback of a handler you implement; methods you don't override return the Rust zero
   value, which can differ from CEF's C++ default. Example: `on_before_resource_load` defaults to `RV_CANCEL`, so a
   `ResourceRequestHandler` without that override aborts every request (`ERR_ABORTED`). Check the zero default of each
@@ -67,18 +73,64 @@ Next: M4 (packaging and CI).
   signs the app ad hoc (`codesign --deep -s -`, no Developer ID) and zips it with `ditto` (keeps the framework's
   symlinks). The Homebrew cask and Linux formula are templates in `packaging/homebrew/`. Apple Silicon only (decided
   2026-12-07): no Intel build, the cask says `depends_on arch: :arm64`.
-* Releases (`.github/workflows/release.yml`): bump `version` in `Cargo.toml` on a work branch, merge to development
-  and then to main, and the developer tags `v<version>` on main. The workflow checks that the tag matches the version
-  and is on main, builds and tests the packages through the same composite actions as CI
-  (`.github/actions/{linux,macos}-package`), publishes a GitHub release with `SHA256SUMS`, and pushes the filled
-  recipes to `tothadi/homebrew-tap` (secret `HOMEBREW_TAP_TOKEN`) and `ghostpane-bin` to the AUR (secret
-  `AUR_SSH_PRIVATE_KEY`; skipped while unset). Running it by hand is a dry run that publishes nothing. Change the
-  package steps in the composite actions, not in the workflows, so CI keeps testing what is released.
+* Claude Code plugin: `.claude-plugin/marketplace.json` (marketplace `ghostpane`) lists `plugins/ghostpane`: its
+  `.mcp.json` runs `ghostpane mcp --shared` (tools `mcp__plugin_ghostpane_ghostpane__*`), `skills/browser/SKILL.md`
+  is the usage skill (`ghostpane:browser`). Users get it from the default branch (development), ahead of releases.
+  Check with `claude plugin validate ./plugins/ghostpane --strict` and `claude plugin validate ./`; try it with
+  `claude -p ... --plugin-dir ./plugins/ghostpane` and the dev app first on the PATH. Keep the skill in step with
+  the tools (names, parameters, behaviour).
+* Releases (`.github/workflows/release.yml`): bump `version` in `Cargo.toml` and in
+  `plugins/ghostpane/.claude-plugin/plugin.json` (CI checks they match) on a work branch, merge it to
+  development and then development to main (a merge commit, never squash: the branches' histories must stay
+  shared). Nobody tags by hand: on a push to main whose version has no tag yet, the workflow finds the newest
+  successful CI run on development whose code differs only in docs (`.github/scripts/touches-app.sh`) and publishes
+  its packages (CI keeps development's for 30 days), or builds them through the same composite actions as CI
+  (`.github/actions/{linux,macos}-package`) when they're gone. It uploads a draft GitHub release with `SHA256SUMS`,
+  pushes the tag over SSH with a deploy key (secret `RELEASE_DEPLOY_KEY`: only admins and deploy keys may create
+  `v*` tags, and a personal repository's rulesets can't let GitHub Actions bypass them; nobody moves or deletes
+  them), publishes the release, and pushes the filled recipes to
+  `tothadi/homebrew-tap` (secret `HOMEBREW_TAP_TOKEN`) and `ghostpane-bin` to the AUR (secret `AUR_SSH_PRIVATE_KEY`;
+  skipped while unset). A push to main without a new version releases nothing. Running it by hand is a dry run that
+  publishes nothing. Change the package steps in the composite actions, not in the workflows, so CI keeps testing
+  what is released.
+* CEF updates (`.github/workflows/cef-update.yml`, Mondays and by hand): a newer `cef` crate on crates.io (its build
+  metadata is the CEF version; the Chromium version comes from CEF's build index) is pinned on a new branch
+  `chore/cef-<version>` (Cargo.toml, Cargo.lock, the version line above, the README's CEF major), pushed with the
+  deploy key `CEF_UPDATE_DEPLOY_KEY` (a push with `GITHUB_TOKEN` wouldn't start CI), and announced in an issue with
+  the compare link. A person opens the PR: one opened with `GITHUB_TOKEN` wouldn't start the required `PR source
+  branch` check. An existing branch means nothing to do. Every deploy key may create `v*` tags (the tag ruleset's
+  bypass is per actor type).
+* CI (`.github/workflows/ci.yml`) runs on branch pushes only. macOS runners are scarce (jobs waited 15+ minutes and
+  were cancelled "not acquired by Runner"), so macOS is one job (`macOS arm64`: debug app, clippy, tests, then the
+  release app and cask); rerun such a job (`gh run rerun ID --failed`). A merge into main is compared with the
+  development commit it merges and builds nothing when they match.
 * macOS kills (SIGKILL, exit 137, no output) every new launch of a binary that was overwritten in place while an
   older copy still runs, e.g. an agent's MCP server. The bundler therefore deletes the old `.app` first; after a
   rebuild, reconnect running MCP clients (`/mcp` in Claude Code).
 * MCP actions on one tab take turns (a per-tab lock in the server): agents send tool calls in parallel, and a click
   measured while an earlier click is still closing a dialog lands on the dialog.
+* Tab ownership (`crates/mcp/src/host.rs`): every MCP client (the stdio connection, each HTTP session) has its own
+  `ClientId` on the bridge; `Host` records who opened each tab and when an agent last used it. Only the owner lists
+  and uses a tab (`tabs`, every tool with a tab, `PollOp` of its operations, its responses in `network_list` and
+  `network_get`); tabs without an owner (a page's popup) are open to all. The window and the viewer show all. The
+  server's
+  `ClientGuard` sends `ClientGone` when the last copy of a client's server drops (rmcp ends a session on `DELETE` or
+  after its `keep_alive`), and the client's tabs close. `--tab-idle-timeout` (15 min) closes unused tabs, except while
+  the user has control or a domain is asked; a late call on such a tab says why. rmcp's `keep_alive` is set 5 min
+  above the timeout, so the tab timeout decides, not the session's (rmcp's default of 5 min would close tabs of an
+  agent that thinks for a while).
+* Local service (`crates/cli/src/service.rs`, `shared.rs`): `ghostpane service install` writes a launchd agent
+  (`~/Library/LaunchAgents/io.github.tothadi.ghostpane.plist`, log in `~/Library/Logs/GhostPane/`) or a systemd user
+  unit (`ghostpane.service`; tied to `graphical-session.target` when installed with a display, else
+  `default.target`) running `ghostpane serve --service` on the data directory (`$GHOSTPANE_HOME`, else
+  `~/Library/Application Support/GhostPane` or `~/.local/share/ghostpane`: `profiles/`, `token`). `mcp --shared`
+  reads `profiles/ghostpane-serve.json` and bridges stdio to `/mcp` with `ureq` (no CEF): parallel requests in
+  threads, `initialize` and notifications in order, a 404 opens a new session with the agent's stored
+  `initialize`, stdin EOF sends `DELETE`. `serve --service` watches its binary (device and inode, every 10 s): a
+  replaced one exits with 75 (launchd `KeepAlive.SuccessfulExit=false`, systemd `Restart=on-failure` start the new
+  one), a removed one exits with 0. Homebrew runs `uninstall launchctl:` on upgrades too (it deletes the plist), so
+  the cask only has it under `zap`. On Linux the unit runs the binary by the path it was started with (Homebrew's
+  Cellar path changes with each version, `bin/ghostpane` doesn't).
 * Request contexts (one per profile) initialize asynchronously; `Runtime::open_tab` returns `NOT_READY` until
   `on_request_context_initialized`, and callers retry. Creating a browser on an uninitialized context fails.
 * Page access goes through in-process DevTools calls (`engine::devtools`, `SendDevToolsMessage`, results via a
@@ -98,9 +150,10 @@ Next: M4 (packaging and CI).
   `on_resource_load_complete`, otherwise bodies come out truncated (0 bytes or 64 KB).
 * macOS needs an `.app` bundle with `Chromium Embedded Framework.framework` and helper apps (`ghostpane Helper.app`,
   `… Helper (GPU)`, `(Renderer)`, `(Plugin)`, `(Alerts)`); the same binary is the subprocess entry point on every OS.
-* Fingerprint: measure against installed Chrome with `bench/fingerprint/` before and after any change. Fixed: window
+* Fingerprint: measure against installed Chrome with `bench/fingerprint/run.py` before and after any change. Fixed: window
   geometry, screen, languages, frame rate. Still open (2026-12-03): client-hint brands say only "Chromium" (Chrome
-  adds "Google Chrome"); no H.264/AAC/HEVC and no Widevine (prebuilt CEF); no HDR/P3 media queries.
+  adds "Google Chrome"); no H.264/AAC/HEVC and no Widevine (prebuilt CEF); no HDR/P3 media queries; speech synthesis
+  lists every macOS voice (180) where Chrome lists 19 (seen 2026-12-08, same on CEF 158.0.6 and 158.0.7).
 * Variants (decided 2026-12-03): CI builds and releases the standard variant on prebuilt CEF (Chromium brand, no
   proprietary codecs). The codecs build (custom CEF with proprietary codecs plus our patches: Chrome brands, media
   permission check) is documented in the README for users to build themselves, never distributed (codec patent
@@ -226,9 +279,14 @@ that window (`screencapture -l <window id>`), never the whole screen (the develo
 * `bench/local/` is a local smoke test (no network beyond 127.0.0.1); run it after engine changes, and
   `bench/local/mcp_smoke.py` (and `--http`) after changes to the MCP tools (it calls every tool over stdio or HTTP).
   `bench/local/viewer_handoff.py` tests a handoff through the remote viewer and the webhook, and
-  `bench/local/domain_rules.py` the domain rules, approval and request log (run both headless).
-* `bench/fingerprint/` compares GhostPane's fingerprint with installed Chrome (local only); run it after changes
-  that touch what the page can observe.
+  `bench/local/domain_rules.py` the domain rules, approval and request log, `bench/local/tab_ownership.py` that
+  tabs close with their HTTP session and after the idle timeout, `bench/local/shared_service.py` the `mcp --shared`
+  bridge (run them headless). `bench/local/service_check.sh` installs the real launchd or systemd service, uses it
+  and removes it (CI runs it against the packages; locally set `$GHOSTPANE_HOME` to a scratch directory).
+* `bench/fingerprint/run.py [--show] [--check]` compares GhostPane's fingerprint with the installed Chrome (macOS
+  or a Linux desktop), fresh profiles each; run it after changes that touch what the page can observe. `--check`
+  fails on a difference `bench/fingerprint/expected.json` doesn't list (with a reason per entry); CI runs it on the
+  macOS runner's preinstalled Chrome. Keep `expected.json` in step with the "Still open" list above.
 * Hit real sites sparingly (a handful of requests, no loops), especially protected ones: getting rate limited or
   flagged spoils the benchmark.
 * Benchmark baseline is the installed Google Chrome; results go into `bench/README.md` as a table.

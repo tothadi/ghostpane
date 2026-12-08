@@ -1,10 +1,13 @@
 name: CI
 
 # Builds GhostPane and runs its tests on every push that touches the app: Linux x64 (headless, as on a server) and
-# macOS arm64. Pull requests show the checks of their head commit.
+# macOS arm64. Pull requests show the checks of their head commit. The packages built on development are kept for 30
+# days: the release workflow publishes them when that code reaches main.
 
 on:
   push:
+    # Branches only: a release tag is made by the release workflow from code that was tested already.
+    branches: ["**"]
   workflow_dispatch:
 
 # A newer push cancels the older run on work branches. On development and main every push keeps its run: they are
@@ -22,7 +25,8 @@ env:
 jobs:
   # Docs-only changes (*.md, LICENSE, .gitignore) don't touch the app: the build jobs are skipped then, which counts as
   # passing for the required checks. A work branch is compared with development as a whole, so a later docs-only
-  # push can't hide an earlier code change; development and main are compared with the previous push.
+  # push can't hide an earlier code change; development is compared with the previous push. A merge into main is
+  # compared with the development commit it merges, which CI tested already (the pull request required it).
   changes:
     name: Changes
     runs-on: ubuntu-24.04
@@ -40,7 +44,8 @@ jobs:
           EVENT: ${{ github.event_name }}
         run: |
           case "$GITHUB_REF_NAME" in
-            main|development) base="$BEFORE" ;;
+            main) base=$(git rev-parse -q --verify 'HEAD^2' || echo "$BEFORE") ;;
+            development) base="$BEFORE" ;;
             *) base=$(git merge-base origin/development HEAD 2>/dev/null || true) ;;
           esac
           if [ "$EVENT" != push ] || [ -z "$base" ] || [ "$base" = 0000000000000000000000000000000000000000 ] \
@@ -49,14 +54,12 @@ jobs:
             echo "app=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          app=false
-          while IFS= read -r f; do
-            case "$f" in
-              ''|*.md|LICENSE*|.gitignore) ;;
-              *) echo "touches the app: $f"; app=true ;;
-            esac
-          done < <(git diff --name-only "$base" HEAD)
-          echo "app=$app" >> "$GITHUB_OUTPUT"
+          if .github/scripts/touches-app.sh "$base"; then
+            echo "app=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Docs only: nothing to build."
+            echo "app=false" >> "$GITHUB_OUTPUT"
+          fi
 
   linux:
     name: Linux x64
@@ -66,6 +69,15 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+
+      # The Claude Code plugin is released with the app: a version bump changes both.
+      - name: Plugin version
+        run: |
+          app=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+          plugin=$(jq -r .version plugins/ghostpane/.claude-plugin/plugin.json)
+          if [ "$app" != "$plugin" ]; then
+            echo "::error::plugins/ghostpane/.claude-plugin/plugin.json has version $plugin, Cargo.toml $app"; exit 1
+          fi
 
       - name: Build and runtime packages
         run: |
@@ -129,6 +141,8 @@ jobs:
           python3 bench/local/mcp_smoke.py --http app/ghostpane
           python3 bench/local/viewer_handoff.py app/ghostpane
           python3 bench/local/domain_rules.py app/ghostpane
+          python3 bench/local/tab_ownership.py app/ghostpane
+          python3 bench/local/shared_service.py app/ghostpane
 
       - name: Keep the logs of a failed run
         if: failure()
@@ -158,7 +172,7 @@ jobs:
           path: |
             target/package/*.deb
             target/package/*.tar.gz
-          retention-days: 7
+          retention-days: ${{ github.ref == 'refs/heads/development' && 30 || 7 }}
           if-no-files-found: ignore
 
       - name: Keep the logs of a failed run
@@ -169,12 +183,15 @@ jobs:
           path: ${{ runner.temp }}/logs
           if-no-files-found: ignore
 
+  # One macOS job (macOS runners are scarce): the debug app with clippy, unit and local tests, then the release app
+  # and zip, installed through the Homebrew cask and tested (.github/actions/macos-package, also used by the release
+  # workflow).
   macos:
     name: macOS arm64
     needs: changes
     if: needs.changes.outputs.app == 'true'
     runs-on: macos-15
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
 
@@ -222,40 +239,31 @@ jobs:
           python3 bench/local/mcp_smoke.py --http "$B"
           python3 bench/local/viewer_handoff.py "$B"
           python3 bench/local/domain_rules.py "$B"
+          python3 bench/local/tab_ownership.py "$B"
+          python3 bench/local/shared_service.py "$B"
 
-      - name: Keep the logs of a failed run
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: macos-logs
-          path: ${{ runner.temp }}/logs
-          if-no-files-found: ignore
-
-  # The release app and zip, installed through the Homebrew cask and tested (.github/actions/macos-package, also used
-  # by the release workflow).
-  macos-package:
-    name: macOS package
-    needs: changes
-    if: needs.changes.outputs.app == 'true'
-    runs-on: macos-15
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
+      # Against the runner's Google Chrome (preinstalled), each with a fresh profile: fails when a signal differs that
+      # bench/fingerprint/expected.json doesn't list. The runner isn't a user's Mac (a virtual GPU and display), so
+      # this catches regressions; the comparison on a real machine stays a manual step of a CEF update.
+      - name: Fingerprint against Chrome
+        run: python3 bench/fingerprint/run.py --ghostpane target/bundle/GhostPane.app/Contents/MacOS/ghostpane --check
 
       - uses: ./.github/actions/macos-package
+        with:
+          setup: "false"
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: macos-package
           path: target/package/*.zip
-          retention-days: 7
+          retention-days: ${{ github.ref == 'refs/heads/development' && 30 || 7 }}
           if-no-files-found: ignore
 
       - name: Keep the logs of a failed run
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: macos-package-logs
+          name: macos-logs
           path: ${{ runner.temp }}/logs
           if-no-files-found: ignore
