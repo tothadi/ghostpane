@@ -232,10 +232,17 @@ ghostpane serve --listen 0.0.0.0:7777 --public-url http://ghostpane.lan:7777 \
 Without `mcp` or `serve`, GhostPane reads line commands from stdin, for development and scripts
 (`ghostpane --help`).
 
-`--record DIR` (for `serve` and `mcp`) records each run into a new directory under `DIR`: the agent's steps with
-their reasons and outcomes, each tab's page whenever it changes (JPEG, at most twice a second) and the captured
-responses (without bodies). The viewer lists them at `/recordings` and replays them: a timeline to scrub, every step
-marked on it, one click to jump to the page as it was after a step. Recordings stay on the machine.
+`--record DIR` (for `serve` and `mcp`) records each run into a new directory under `DIR`:
+
+- the agent's steps with their reasons and outcomes;
+- each tab's page whenever it changes (JPEG, at most twice a second);
+- the agent's pointer, clicks and targets;
+- the captured responses (without bodies).
+
+The viewer lists the recordings at `/recordings` and replays them with the agent's pointer drawn over the page. It
+has a timeline to scrub with every step marked on it, and one click jumps to the page as it was after a step.
+"Export video" downloads the replay as a video (MP4 or WebM, depending on the browser): the page, the agent's pointer
+and clicks, and a caption with each step. Pauses longer than 1.5 seconds are cut. Recordings stay on the machine.
 
 **Domain rules** decide which sites the pages may reach (for `serve` and `mcp`):
 
