@@ -43,6 +43,8 @@ pub struct Host {
     /// Tabs closed for being idle (the newest [`CLOSED_IDLE_MAX`]; tab ids only grow).
     closed_idle: BTreeSet<TabId>,
     last_idle_check: Instant,
+    /// Where compare reports go, and whether GhostPane prunes old ones there (not in a recording).
+    compare_root: Option<(std::path::PathBuf, bool)>,
 }
 
 impl Host {
@@ -60,11 +62,17 @@ impl Host {
             idle_timeout,
             closed_idle: BTreeSet::new(),
             last_idle_check: Instant::now(),
+            compare_root: None,
         };
         if let Err(e) = host.session(None) {
             eprintln!("cannot open profile {default_profile}: {e}");
         }
         host
+    }
+
+    /// Compare reports go into `dir`; with `prune`, only the newest are kept there.
+    pub fn set_compare_root(&mut self, dir: std::path::PathBuf, prune: bool) {
+        self.compare_root = Some((dir, prune));
     }
 
     /// Advances the runtime and collects finished operations; call after every engine round.
@@ -361,6 +369,10 @@ impl Host {
                 rt.pair_ref(pair, &reference).map(|(a, b)| json!({ "a": a, "b": b }))
             }
             Request::StartReduceMotion { tab } => rt.reduce_motion(tab).map(|op| json!({ "op": op })),
+            Request::CompareRoot => match &self.compare_root {
+                Some((dir, prune)) => Ok(json!({ "dir": dir, "prune": prune })),
+                None => Err("this GhostPane has no directory for compare reports".into()),
+            },
             Request::StartOutline { tab } => rt.outline(tab).map(|op| json!({ "op": op })),
             Request::FrameRgba { tab } => {
                 let (rgba, w, h) = rt.frame_rgba(tab, true)?;

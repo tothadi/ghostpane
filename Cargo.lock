@@ -1423,6 +1423,8 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "ghostpane-core",
+ "jpeg-encoder",
+ "png",
  "rmcp",
  "schemars",
  "serde",

@@ -593,7 +593,19 @@ fn run_mcp(
         exe_watch: opts.service.then(service::ExeWatch::new),
         memory,
         exit: exit.clone(),
-        host: Host::new(runtime, &opts.profile, opts.size, opts.tab_idle_timeout),
+        host: {
+            let mut host = Host::new(runtime, &opts.profile, opts.size, opts.tab_idle_timeout);
+            // Compare reports: into the recording, or next to the profiles directory (the service's data
+            // directory), where only the newest stay.
+            match recorder.as_ref() {
+                Some(r) => host.set_compare_root(r.dir().join("compare"), false),
+                None => {
+                    let beside = profiles_dir.parent().unwrap_or(profiles_dir);
+                    host.set_compare_root(beside.join("compare-reports"), true)
+                }
+            }
+            host
+        },
         calls,
         window: WindowHost::default(),
         viewer: viewer::Publisher::new(hub),

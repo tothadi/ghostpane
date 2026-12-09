@@ -2,6 +2,7 @@
 //! browser keeps running on the main thread.
 
 use crate::bridge::{Bridge, PairId, Request, TabId};
+use crate::report;
 use base64::Engine as _;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
@@ -41,6 +42,11 @@ const STILL_FOR: Duration = Duration::from_millis(300);
 const STILL_MAX: Duration = Duration::from_secs(3);
 /// A difference list shows this many lines of each kind.
 const DIFF_LINES: usize = 12;
+/// A pair's report keeps its first this many steps (with their images).
+const REPORT_STEPS: usize = 500;
+/// GhostPane keeps the newest this many reports beside the profiles (not in recordings).
+const REPORTS_KEPT: usize = 50;
+const JPEG_QUALITY: u8 = 82;
 
 #[derive(Clone)]
 pub struct Ghostpane {
@@ -153,6 +159,39 @@ struct PairState {
     masks: Vec<String>,
     /// Where the pair's last step started, for `compare_check`.
     last: Option<StepStart>,
+    /// The report's directory (its step images go there as the steps happen).
+    dir: Option<std::path::PathBuf>,
+    opened: Option<(Instant, String)>,
+    urls: (String, String),
+    /// The pair's steps for the report: the first [`REPORT_STEPS`]; `dropped` counts the rest.
+    steps: Vec<report::StepRecord>,
+    dropped: usize,
+}
+
+/// A step on a pair, as the report names it.
+#[derive(Clone)]
+struct Step {
+    tool: &'static str,
+    detail: String,
+    reason: Option<String>,
+}
+
+impl Step {
+    fn new(tool: &'static str, detail: impl Into<String>, why: &Why) -> Self {
+        Step { tool, detail: detail.into(), reason: why.reason.clone() }
+    }
+}
+
+/// The step's images, to write next to the report.
+struct StepImages {
+    width: u32,
+    height: u32,
+    a: Vec<u8>,
+    b: Vec<u8>,
+    /// The difference image when pixels differ.
+    diff: Option<Vec<u8>>,
+    ratio: f64,
+    regions: Vec<[u32; 4]>,
 }
 
 /// Where a step started in each page: the network store's and the console's cursors.
@@ -166,9 +205,9 @@ struct StepStart {
 enum Compare {
     No,
     /// Yes, from the state before the step.
-    Yes,
+    Yes(Step),
     /// Yes, from this start (`compare_open`: the pages were opened in the step).
-    From(StepStart),
+    From(StepStart, Step),
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -664,8 +703,8 @@ impl Ghostpane {
         let start = match compare {
             _ if sides.len() < 2 => None,
             Compare::No => None,
-            Compare::Yes => self.step_start(*a, *b).await.ok(),
-            Compare::From(start) => Some(start),
+            Compare::Yes(step) => self.step_start(*a, *b).await.ok().map(|start| (start, step)),
+            Compare::From(start, step) => Some((start, step)),
         };
         let in_a = async {
             if sides.contains(&Side::A) { Some(one(*a).await) } else { None }
@@ -690,11 +729,30 @@ impl Ghostpane {
                 out.push('\n');
             }
         }
-        if let Some(start) = start {
-            out.push_str(&self.pair_differences(*pair, *a, *b, start).await);
+        if let Some((start, step)) = start {
+            out.push_str(&self.pair_differences(*pair, *a, *b, start, step).await);
         }
         let content = vec![ContentBlock::text(out)];
         Ok(if failed { CallToolResult::error(content) } else { CallToolResult::success(content) })
+    }
+
+    /// Creates the directory of a pair's report (and drops the oldest reports beside the profiles).
+    async fn report_dir(&self, pair: PairId, opened: &str) -> Result<std::path::PathBuf, String> {
+        let root = self.call(Request::CompareRoot).await?;
+        let base = std::path::PathBuf::from(root["dir"].as_str().ok_or("no report directory")?);
+        let prune = root["prune"] == true;
+        let dir = base.join(format!("{opened}-pair-{pair}"));
+        let made = dir.clone();
+        tokio::task::spawn_blocking(move || {
+            std::fs::create_dir_all(&made).map_err(|e| format!("cannot create {}: {e}", made.display()))?;
+            if prune {
+                prune_reports(&base);
+            }
+            Ok::<_, String>(())
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+        Ok(dir)
     }
 
     /// Where a step starts in both pages of a pair.
@@ -713,7 +771,7 @@ impl Ghostpane {
     /// - the pixels of the viewport, once both pages have stopped painting (masks left out);
     /// - the outline (accessibility tree), paired like a pair's snapshot;
     /// - the step's responses (method, path and status) and console errors and warnings.
-    async fn pair_differences(&self, pair: PairId, a: TabId, b: TabId, start: StepStart) -> String {
+    async fn pair_differences(&self, pair: PairId, a: TabId, b: TabId, start: StepStart, step: Step) -> String {
         let masks = {
             let mut pairs = self.pairs.lock().unwrap();
             let state = pairs.entry(pair).or_default();
@@ -721,8 +779,11 @@ impl Ghostpane {
             state.masks.clone()
         };
         let mut diffs: Vec<String> = Vec::new();
+        let mut pages = (String::new(), String::new(), String::new(), String::new());
         let (sa, sb) = tokio::join!(self.status(a, Instant::now()), self.status(b, Instant::now()));
         if let (Ok(sa), Ok(sb)) = (sa, sb) {
+            let text = |s: &Value, k: &str| s[k].as_str().unwrap_or("").to_string();
+            pages = (text(&sa, "url"), text(&sb, "url"), text(&sa, "title"), text(&sb, "title"));
             let (pa, pb) = (path_of(sa["url"].as_str().unwrap_or("")), path_of(sb["url"].as_str().unwrap_or("")));
             if pa != pb {
                 diffs.push(format!("url: A {pa} | B {pb}"));
@@ -732,9 +793,12 @@ impl Ghostpane {
                 diffs.push(format!("title: A {ta:?} | B {tb:?}"));
             }
         }
+        let mut images = None;
         match self.visual_difference(a, b, &masks).await {
-            Ok(Some(line)) => diffs.push(line),
-            Ok(None) => {}
+            Ok((line, frames)) => {
+                diffs.extend(line);
+                images = Some(frames);
+            }
             Err(e) => diffs.push(format!("pixels: not compared ({e})")),
         }
         let (oa, ob) = tokio::join!(
@@ -759,6 +823,7 @@ impl Ghostpane {
         }
         diffs.extend(self.response_differences(a, b, start).await);
         diffs.extend(self.console_differences(a, b, start).await);
+        self.record_step(pair, step, pages, &diffs, images).await;
         if diffs.is_empty() {
             "== A and B: no differences (URL, title, pixels, outline, responses, console) ==\n".into()
         } else {
@@ -787,15 +852,15 @@ impl Ghostpane {
         }
     }
 
-    /// The pixel difference of the pages' viewports, as one line, or `None` when they look the same.
-    async fn visual_difference(&self, a: TabId, b: TabId, masks: &[String]) -> Result<Option<String>, String> {
+    /// The pixel difference of the pages' viewports, as one line (`None` when they look the same), and the images.
+    async fn visual_difference(&self, a: TabId, b: TabId, masks: &[String]) -> Result<(Option<String>, StepImages), String> {
         self.wait_still(a, b).await;
         let (fa, fb) = tokio::join!(self.call(Request::FrameRgba { tab: a }), self.call(Request::FrameRgba { tab: b }));
         let (fa, fb) = (fa?, fb?);
         let size = |f: &Value| (f["width"].as_u64().unwrap_or(0) as u32, f["height"].as_u64().unwrap_or(0) as u32);
         let ((wa, ha), (wb, hb)) = (size(&fa), size(&fb));
         if (wa, ha) != (wb, hb) {
-            return Ok(Some(format!("pixels: the viewports differ in size (A {wa}×{ha}, B {wb}×{hb})")));
+            return Err(format!("the viewports differ in size (A {wa}×{ha}, B {wb}×{hb})"));
         }
         let decode = |f: &Value| {
             base64::engine::general_purpose::STANDARD.decode(f["rgba"].as_str().unwrap_or("")).map_err(|e| e.to_string())
@@ -810,8 +875,9 @@ impl Ghostpane {
             mask_rects.extend(rects(&e["value"]["masks"]));
             fields.extend(rects(&e["value"]["focused"]));
         }
-        let d = tokio::task::spawn_blocking(move || {
-            ghostpane_core::pixeldiff::diff(&ra, &rb, wa, ha, &mask_rects, ghostpane_core::pixeldiff::THRESHOLD)
+        let (d, ra, rb) = tokio::task::spawn_blocking(move || {
+            let d = ghostpane_core::pixeldiff::diff(&ra, &rb, wa, ha, &mask_rects, ghostpane_core::pixeldiff::THRESHOLD);
+            (d, ra, rb)
         })
         .await
         .map_err(|e| e.to_string())?;
@@ -824,18 +890,84 @@ impl Ghostpane {
                 })
         };
         let regions: Vec<&[u32; 4]> = d.regions.iter().filter(|r| !caret(r)).collect();
+        let mut images = StepImages {
+            width: wa,
+            height: ha,
+            diff: None,
+            ratio: 0.0,
+            regions: regions.iter().map(|r| **r).collect(),
+            a: ra,
+            b: rb,
+        };
         if regions.is_empty() {
-            return Ok(None);
+            return Ok((None, images));
         }
+        images.ratio = d.ratio();
+        let mut diff = d.image(&images.b);
+        ghostpane_core::pixeldiff::frame_regions(&mut diff, wa, ha, &images.regions);
+        images.diff = Some(diff);
         let listed: Vec<String> = regions.iter().take(5).map(|r| format!("{},{} {}×{}", r[0], r[1], r[2], r[3])).collect();
         let more = if regions.len() > 5 { format!(" and {} more", regions.len() - 5) } else { String::new() };
-        Ok(Some(format!(
+        let line = format!(
             "pixels: {:.2}% of the viewport differs, in {} region{} (x,y w×h): {}{more}",
             d.ratio() * 100.0,
             regions.len(),
             if regions.len() == 1 { "" } else { "s" },
             listed.join("; ")
-        )))
+        );
+        Ok((Some(line), images))
+    }
+
+    /// Adds a step to the pair's report and writes its images (page A and B as JPEG, the difference as PNG)
+    /// into the report's directory.
+    async fn record_step(
+        &self,
+        pair: PairId,
+        step: Step,
+        (url_a, url_b, title_a, title_b): (String, String, String, String),
+        diffs: &[String],
+        images: Option<StepImages>,
+    ) {
+        let (n, at_ms, dir) = {
+            let mut pairs = self.pairs.lock().unwrap();
+            let state = pairs.entry(pair).or_default();
+            if state.steps.len() >= REPORT_STEPS {
+                state.dropped += 1;
+                return;
+            }
+            let at = state.opened.as_ref().map_or(0, |(t, _)| t.elapsed().as_millis() as u64);
+            (state.steps.len() + 1, at, state.dir.clone())
+        };
+        let mut record = report::StepRecord {
+            n,
+            at_ms,
+            tool: step.tool.to_string(),
+            detail: step.detail,
+            reason: step.reason,
+            url_a,
+            url_b,
+            title_a,
+            title_b,
+            differences: diffs.to_vec(),
+            pixels: images.as_ref().map(|i| i.ratio),
+            regions: images.as_ref().map(|i| i.regions.clone()).unwrap_or_default(),
+            image_a: None,
+            image_b: None,
+            image_diff: None,
+        };
+        if let (Some(dir), Some(images)) = (dir, images) {
+            let written = tokio::task::spawn_blocking(move || write_step_images(&dir, n, &images)).await;
+            match written {
+                Ok(Ok((a, b, diff))) => {
+                    record.image_a = Some(a);
+                    record.image_b = Some(b);
+                    record.image_diff = diff;
+                }
+                Ok(Err(e)) => eprintln!("compare report: cannot write step {n}'s images: {e}"),
+                Err(e) => eprintln!("compare report: {e}"),
+            }
+        }
+        self.pairs.lock().unwrap().entry(pair).or_default().steps.push(record);
     }
 
     /// The step's responses that differ: requests only one page made, and the same request with another status.
@@ -1029,6 +1161,51 @@ fn path_of(url: &str) -> &str {
     }
 }
 
+/// Writes a step's images: `step-007-a.jpg`, `step-007-b.jpg` and, when pixels differ, `step-007-diff.png`.
+fn write_step_images(dir: &std::path::Path, n: usize, i: &StepImages) -> Result<(String, String, Option<String>), String> {
+    let jpeg = |rgba: &[u8], name: String| -> Result<String, String> {
+        let mut out = Vec::new();
+        jpeg_encoder::Encoder::new(&mut out, JPEG_QUALITY)
+            .encode(rgba, i.width as u16, i.height as u16, jpeg_encoder::ColorType::Rgba)
+            .map_err(|e| e.to_string())?;
+        std::fs::write(dir.join(&name), out).map_err(|e| e.to_string())?;
+        Ok(name)
+    };
+    let a = jpeg(&i.a, format!("step-{n:03}-a.jpg"))?;
+    let b = jpeg(&i.b, format!("step-{n:03}-b.jpg"))?;
+    let diff = match &i.diff {
+        Some(rgba) => {
+            let name = format!("step-{n:03}-diff.png");
+            let mut out = Vec::new();
+            let mut enc = png::Encoder::new(&mut out, i.width, i.height);
+            enc.set_color(png::ColorType::Rgba);
+            enc.set_depth(png::BitDepth::Eight);
+            let mut w = enc.write_header().map_err(|e| e.to_string())?;
+            w.write_image_data(rgba).map_err(|e| e.to_string())?;
+            w.finish().map_err(|e| e.to_string())?;
+            std::fs::write(dir.join(&name), out).map_err(|e| e.to_string())?;
+            Some(name)
+        }
+        None => None,
+    };
+    Ok((a, b, diff))
+}
+
+/// Removes the oldest report directories under `root` beyond [`REPORTS_KEPT`] (their names start with the time).
+fn prune_reports(root: &std::path::Path) {
+    let Ok(entries) = std::fs::read_dir(root) else { return };
+    let mut dirs: Vec<std::path::PathBuf> = entries
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()) && e.file_name().to_string_lossy().contains("-pair-"))
+        .map(|e| e.path())
+        .collect();
+    dirs.sort();
+    let extra = dirs.len().saturating_sub(REPORTS_KEPT);
+    for dir in dirs.into_iter().take(extra) {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
 /// Lines of a difference list, indented, at most `max` with a note on the rest.
 fn listed(lines: &[String], max: usize) -> Vec<String> {
     let mut out: Vec<String> = lines.iter().take(max).map(|l| format!("  {l}")).collect();
@@ -1151,15 +1328,33 @@ impl Ghostpane {
                     }
                 }
             }
-            self.pairs.lock().unwrap().insert(pair, PairState { masks: a.mask.clone().unwrap_or_default(), last: None });
+            let opened = ghostpane_core::utc_stamp(std::time::SystemTime::now());
+            let dir = self.report_dir(pair, &opened).await;
+            self.pairs.lock().unwrap().insert(
+                pair,
+                PairState {
+                    masks: a.mask.clone().unwrap_or_default(),
+                    dir: dir.as_ref().ok().cloned(),
+                    opened: Some((started, opened)),
+                    urls: (a.url_a.clone(), a.url_b.clone()),
+                    ..Default::default()
+                },
+            );
             let target = Target::Pair { pair, a: ta, b: tb, sides: vec![Side::A, Side::B] };
             let before = HashMap::from([(ta, before_a), (tb, before_b)]);
             let start = StepStart { net: (before_a, before_b), console: (0, 0) };
+            let step = Step::new("compare_open", format!("{} | {}", a.url_a, a.url_b), &a.why);
             let mut result =
-                self.run(&target, Compare::From(start), |tab| self.action_text(tab, started, before[&tab])).await?;
+                self.run(&target, Compare::From(start, step), |tab| self.action_text(tab, started, before[&tab])).await?;
+            let report = match &dir {
+                Ok(dir) => format!("; `compare_report` writes its report to {}", dir.display()),
+                Err(e) => format!("; no report: {e}"),
+            };
             result.content.insert(
                 0,
-                ContentBlock::text(format!("pair {pair}: page A is tab {ta}, page B is tab {tb}; pass pair {pair} to act in both")),
+                ContentBlock::text(format!(
+                    "pair {pair}: page A is tab {ta}, page B is tab {tb}; pass pair {pair} to act in both{report}"
+                )),
             );
             Ok(result)
         }
@@ -1185,8 +1380,58 @@ impl Ghostpane {
                 Err(e) => return self.end_on(log, error(e)),
             },
         };
-        let text = format!("pair {pair}\n{}", self.pair_differences(pair, ta, tb, start).await);
+        let text = format!("pair {pair}\n{}", self.pair_differences(pair, ta, tb, start, Step::new("compare_check", "", &a.why)).await);
         self.end_on(log, Ok(CallToolResult::success(vec![ContentBlock::text(text)])))
+    }
+
+    #[tool(description = "Write the report of a pair's steps (also after `close`): report.html (opens from disk, \
+        no scripts) and report.json, next to each step's screenshots of page A and B and an image of the pixels that \
+        differ. Returns where it is and which steps differ.")]
+    async fn compare_report(&self, Parameters(a): Parameters<PairArgs>) -> Result<CallToolResult, McpError> {
+        let state = self.pairs.lock().unwrap().get(&a.pair).cloned();
+        let Some(state) = state else {
+            return error(format!("no pair {} in this session", a.pair));
+        };
+        let Some(dir) = state.dir.clone() else {
+            return error("this pair has no report directory (see `compare_open`'s result)");
+        };
+        let opened = state.opened.as_ref().map(|(_, s)| s.clone()).unwrap_or_default();
+        let report = report::Report {
+            pair: a.pair,
+            opened: &opened,
+            url_a: &state.urls.0,
+            url_b: &state.urls.1,
+            steps: &state.steps,
+            steps_dropped: state.dropped,
+        };
+        let json = serde_json::to_string_pretty(&report).unwrap_or_default();
+        let html = report::html(&report);
+        let target = dir.clone();
+        let written = tokio::task::spawn_blocking(move || {
+            std::fs::write(target.join("report.json"), json)?;
+            std::fs::write(target.join("report.html"), html)
+        })
+        .await;
+        if let Err(e) = written.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.to_string())) {
+            return error(format!("cannot write the report into {}: {e}", dir.display()));
+        }
+        let differing: Vec<&report::StepRecord> = state.steps.iter().filter(|s| !s.differences.is_empty()).collect();
+        let mut out = format!(
+            "report: {}\n{} steps, {} with differences{}\n",
+            dir.join("report.html").display(),
+            state.steps.len(),
+            differing.len(),
+            if state.dropped > 0 { format!(" ({} later steps not kept)", state.dropped) } else { String::new() }
+        );
+        let mut lines = String::new();
+        for s in &differing {
+            let first = s.differences.first().map(|d| d.trim()).unwrap_or("");
+            lines.push_str(&format!("step {} {} {}: {}\n", s.n, s.tool, s.detail, short(first, 160)));
+        }
+        if !lines.is_empty() {
+            out.push_str(&page_data(&format!("pair {}", a.pair), lines.trim_end()));
+        }
+        Ok(CallToolResult::success(vec![ContentBlock::text(out)]))
     }
 
     #[tool(description = "Navigate a tab (or both pages of a pair) to a URL and wait for it to load. With a pair, \
@@ -1203,7 +1448,7 @@ impl Ghostpane {
                 return error(e);
             }
             let pair = matches!(target, Target::Pair { .. });
-            self.run(&target, Compare::Yes, |tab| {
+            self.run(&target, Compare::Yes(Step::new("goto", a.url.clone(), &a.why)), |tab| {
                 let url = a.url.clone();
                 async move {
                     // A path goes to the page's own origin: the two builds usually run on different ports.
@@ -1299,7 +1544,8 @@ impl Ghostpane {
             if let Err(e) = self.agent_turn().await {
                 return error(e);
             }
-            self.run(&target, Compare::Yes, |tab| self.click_one(tab, refs[&tab].clone())).await
+            let step = Step::new("click", a.reference.clone(), &a.why);
+            self.run(&target, Compare::Yes(step), |tab| self.click_one(tab, refs[&tab].clone())).await
         }
         .await;
         self.end_on(log, result)
@@ -1325,7 +1571,8 @@ impl Ghostpane {
             if let Err(e) = self.agent_turn().await {
                 return error(e);
             }
-            self.run(&target, Compare::Yes, |tab| {
+            let step = Step::new("type", [a.reference.clone().unwrap_or_default(), typed(&a.text, a.submit == Some(true))].join(" "), &a.why);
+            self.run(&target, Compare::Yes(step), |tab| {
                 let reference = refs.as_ref().map(|r| r[&tab].clone());
                 self.type_one(tab, reference, a.text.clone(), a.submit == Some(true))
             })
@@ -1347,7 +1594,8 @@ impl Ghostpane {
             if let Err(e) = self.agent_turn().await {
                 return error(e);
             }
-            self.run(&target, Compare::Yes, |tab| self.press_one(tab, a.key.clone())).await
+            self.run(&target, Compare::Yes(Step::new("press", a.key.clone(), &a.why)), |tab| self.press_one(tab, a.key.clone()))
+                .await
         }
         .await;
         self.end_on(log, result)
@@ -1367,7 +1615,10 @@ impl Ghostpane {
             if let Err(e) = self.agent_turn().await {
                 return error(e);
             }
-            self.run(&target, Compare::Yes, |tab| self.scroll_one(tab, amount)).await
+            self.run(&target, Compare::Yes(Step::new("scroll", format!("{amount} px"), &a.why)), |tab| {
+                self.scroll_one(tab, amount)
+            })
+            .await
         }
         .await;
         self.end_on(log, result)
@@ -1383,7 +1634,9 @@ impl Ghostpane {
         let log = self.begin_on(&target, "wait_for", waited(&a.text, &a.response_url_contains), None, &a.why).await;
         let timeout = Duration::from_millis(a.timeout_ms.unwrap_or(15_000));
         let result = self
-            .run(&target, Compare::Yes, |tab| self.wait_one(tab, a.text.clone(), a.response_url_contains.clone(), timeout))
+            .run(&target, Compare::Yes(Step::new("wait_for", waited(&a.text, &a.response_url_contains), &a.why)), |tab| {
+                self.wait_one(tab, a.text.clone(), a.response_url_contains.clone(), timeout)
+            })
             .await;
         self.end_on(log, result)
     }
