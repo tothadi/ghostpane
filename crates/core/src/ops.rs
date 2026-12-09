@@ -49,20 +49,31 @@ fn then(f: impl FnOnce(&mut Runtime, TabId, Value) -> Next + 'static) -> Then {
 impl Runtime {
     /// Outlines the page from its accessibility tree and assigns fresh references.
     pub fn snapshot(&mut self, tab: TabId) -> Result<OpId, String> {
+        self.outline_op(tab, true)
+    }
+
+    /// The page's outline like [`Runtime::snapshot`], leaving the tab's references as they are (compare
+    /// mode checks the pages after each step without changing what the agent's references mean).
+    pub fn outline(&mut self, tab: TabId) -> Result<OpId, String> {
+        self.outline_op(tab, false)
+    }
+
+    fn outline_op(&mut self, tab: TabId, keep_refs: bool) -> Result<OpId, String> {
         self.start(
             tab,
             Next::Call(
                 "Accessibility.getFullAXTree",
                 json!({}),
-                then(|rt, tab, tree| {
+                then(move |rt, tab, tree| {
                     let snap = snapshot::format(&tree);
                     let refs = snap.refs.len();
                     match rt.tabs.get_mut(&tab) {
-                        Some(t) => {
+                        Some(t) if keep_refs => {
                             t.refs = snap.refs;
                             t.ref_labels = snap.labels;
                             t.snapshots += 1;
                         }
+                        Some(_) => {}
                         None => return Next::Done(Err(format!("no tab {tab}"))),
                     }
                     Next::Done(Ok(OpOutput::Snapshot { text: snap.text, refs, truncated: snap.truncated }))

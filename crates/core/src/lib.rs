@@ -7,9 +7,10 @@
 
 pub mod compare;
 mod ops;
+pub mod pixeldiff;
 mod snapshot;
 
-pub use ghostpane_engine::browser::PaintFrame;
+pub use ghostpane_engine::browser::{ConsoleMessage, PaintFrame};
 pub use ghostpane_engine::policy::{self, Question, Verdict};
 pub use ops::{OpId, OpOutput};
 pub use snapshot::filter as filter_outline;
@@ -729,6 +730,30 @@ impl Runtime {
     /// The tab's latest frame as PNG with its size. With `css_pixels`, a high-DPI frame is scaled down
     /// to CSS pixels (box filter), which is what vision models need and a quarter of the size at 2x.
     pub fn screenshot_png(&self, tab: TabId, css_pixels: bool) -> Result<(Vec<u8>, u32, u32), String> {
+        let (rgba, w, h) = self.frame_rgba(tab, css_pixels)?;
+        let mut png = Vec::new();
+        let mut enc = png::Encoder::new(&mut png, w, h);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut writer = enc.write_header().map_err(|e| e.to_string())?;
+        writer.write_image_data(&rgba).map_err(|e| e.to_string())?;
+        writer.finish().map_err(|e| e.to_string())?;
+        Ok((png, w, h))
+    }
+
+    /// Counts the tab's paints: unchanged while the page shows the same frame.
+    pub fn frame_seq(&self, tab: TabId) -> Result<u64, String> {
+        Ok(self.tab(tab)?.page.frame.borrow().seq)
+    }
+
+    /// The page's console errors and warnings with `seq >= since`, and the cursor for the next call.
+    pub fn console_since(&self, tab: TabId, since: u64) -> Result<(Vec<browser::ConsoleMessage>, u64), String> {
+        let console = self.tab(tab)?.page.console.borrow();
+        Ok((console.since(since).cloned().collect(), console.next_seq()))
+    }
+
+    /// The tab's latest frame as RGBA with its size (see [`Runtime::screenshot_png`] for `css_pixels`).
+    pub fn frame_rgba(&self, tab: TabId, css_pixels: bool) -> Result<(Vec<u8>, u32, u32), String> {
         let t = self.tab(tab)?;
         let frame = t.page.frame.borrow();
         if frame.width == 0 {
@@ -758,14 +783,7 @@ impl Runtime {
                 rgba[o + 3] = (acc[3] / n) as u8;
             }
         }
-        let mut png = Vec::new();
-        let mut enc = png::Encoder::new(&mut png, w, h);
-        enc.set_color(png::ColorType::Rgba);
-        enc.set_depth(png::BitDepth::Eight);
-        let mut writer = enc.write_header().map_err(|e| e.to_string())?;
-        writer.write_image_data(&rgba).map_err(|e| e.to_string())?;
-        writer.finish().map_err(|e| e.to_string())?;
-        Ok((png, w, h))
+        Ok((rgba, w, h))
     }
 
     // --- driving -----------------------------------------------------------------------------

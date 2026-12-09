@@ -137,7 +137,8 @@ impl Host {
                     | Request::StartClickRef { tab, .. }
                     | Request::StartTypeRef { tab, .. }
                     | Request::StartEval { tab, .. }
-                    | Request::StartReduceMotion { tab } => Some(*tab),
+                    | Request::StartReduceMotion { tab }
+                    | Request::StartOutline { tab } => Some(*tab),
                     _ => None,
                 };
                 let polled = match &other {
@@ -288,6 +289,8 @@ impl Host {
                     "input_idle": rt.input_idle(tab)?,
                     "load_settled": rt.load_settled(tab, since)?,
                     "net_count": net_count,
+                    "frame_seq": rt.frame_seq(tab)?,
+                    "console_next": rt.console_since(tab, u64::MAX)?.1,
                 }))
             }
             Request::NetList { tab, since, url_contains, limit, own } => {
@@ -358,6 +361,22 @@ impl Host {
                 rt.pair_ref(pair, &reference).map(|(a, b)| json!({ "a": a, "b": b }))
             }
             Request::StartReduceMotion { tab } => rt.reduce_motion(tab).map(|op| json!({ "op": op })),
+            Request::StartOutline { tab } => rt.outline(tab).map(|op| json!({ "op": op })),
+            Request::FrameRgba { tab } => {
+                let (rgba, w, h) = rt.frame_rgba(tab, true)?;
+                Ok(json!({
+                    "width": w, "height": h,
+                    "rgba": base64::engine::general_purpose::STANDARD.encode(rgba),
+                }))
+            }
+            Request::Console { tab, since } => {
+                let (items, next) = rt.console_since(tab, since)?;
+                let items: Vec<Value> = items
+                    .into_iter()
+                    .map(|m| json!({ "error": m.error, "text": m.text, "source": m.source, "line": m.line }))
+                    .collect();
+                Ok(json!({ "items": items, "next": next }))
+            }
             Request::Control => Ok(match rt.control() {
                 Control::Agent => json!({ "agent": true }),
                 Control::User { request, .. } => json!({ "agent": false, "request": request }),

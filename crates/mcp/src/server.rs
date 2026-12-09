@@ -2,6 +2,7 @@
 //! browser keeps running on the main thread.
 
 use crate::bridge::{Bridge, PairId, Request, TabId};
+use base64::Engine as _;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig};
@@ -34,12 +35,20 @@ const MAX_CHARS: usize = 20_000;
 const HARD_MAX_CHARS: usize = 30_000;
 /// A snapshot longer than this (in bytes) suggests `find`: agents cut tool output at about 25 000 tokens.
 const LARGE_OUTLINE: usize = 40_000;
+/// A pair's pages count as still once neither has painted for this long...
+const STILL_FOR: Duration = Duration::from_millis(300);
+/// ...or after this long (an endless animation).
+const STILL_MAX: Duration = Duration::from_secs(3);
+/// A difference list shows this many lines of each kind.
+const DIFF_LINES: usize = 12;
 
 #[derive(Clone)]
 pub struct Ghostpane {
     bridge: Bridge,
     /// One turn at a time per tab, see [`Ghostpane::lock_tab`]. Shared by all clients.
     tab_locks: Arc<Mutex<HashMap<TabId, Arc<tokio::sync::Mutex<()>>>>>,
+    /// This client's pairs: their masks and where their last step started.
+    pairs: Arc<Mutex<HashMap<PairId, PairState>>>,
     /// Tells the host when the last copy of this client's server goes (its session ended).
     _client: Arc<ClientGuard>,
     #[allow(dead_code, reason = "used by the tool_handler macro")]
@@ -137,6 +146,31 @@ impl Target {
     }
 }
 
+/// What a pair keeps between steps.
+#[derive(Clone, Default)]
+struct PairState {
+    /// CSS selectors whose elements don't count in the pixel comparison (clocks, ads, random ids).
+    masks: Vec<String>,
+    /// Where the pair's last step started, for `compare_check`.
+    last: Option<StepStart>,
+}
+
+/// Where a step started in each page: the network store's and the console's cursors.
+#[derive(Clone, Copy, Debug)]
+struct StepStart {
+    net: (usize, usize),
+    console: (u64, u64),
+}
+
+/// Whether [`Ghostpane::run`] compares a pair's pages after the step.
+enum Compare {
+    No,
+    /// Yes, from the state before the step.
+    Yes,
+    /// Yes, from this start (`compare_open`: the pages were opened in the step).
+    From(StepStart),
+}
+
 #[derive(Deserialize, schemars::JsonSchema)]
 pub struct OpenArgs {
     #[serde(flatten)]
@@ -162,6 +196,16 @@ pub struct CompareOpenArgs {
     /// Tell both pages the user prefers reduced motion, so animations don't differ between them (the pages can see
     /// it). Default true.
     reduce_motion: Option<bool>,
+    /// CSS selectors of elements to leave out of the pixel comparison, e.g. a clock or an ad: `[".clock", "#ad"]`.
+    mask: Option<Vec<String>>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+pub struct PairArgs {
+    #[serde(flatten)]
+    why: Why,
+    /// Pair id, as returned by `compare_open`.
+    pair: PairId,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -343,6 +387,7 @@ impl Ghostpane {
         Ghostpane {
             _client: Arc::new(ClientGuard(bridge.clone())),
             bridge,
+            pairs: Arc::default(),
             tab_locks: Arc::default(),
             tool_router: Self::tool_router(),
         }
@@ -354,6 +399,7 @@ impl Ghostpane {
         Ghostpane {
             _client: Arc::new(ClientGuard(bridge.clone())),
             bridge,
+            pairs: Arc::default(),
             tab_locks: self.tab_locks.clone(),
             tool_router: Self::tool_router(),
         }
@@ -509,6 +555,16 @@ impl Ghostpane {
         Ok(self.status(tab, Instant::now()).await?["net_count"].as_u64().unwrap_or(0) as usize)
     }
 
+    /// Takes the turn on every tab of the target, in the same order each time (see [`Ghostpane::lock_tab`]). An
+    /// action takes it first, so calls sent together act in the order they came.
+    async fn lock_target(&self, target: &Target) -> Vec<tokio::sync::OwnedMutexGuard<()>> {
+        let mut turns = Vec::new();
+        for (tab, _) in target.tabs() {
+            turns.push(self.lock_tab(tab).await);
+        }
+        turns
+    }
+
     /// Resolves where an action runs.
     async fn target(&self, on: &On) -> Result<Target, String> {
         match (on.tab, on.pair) {
@@ -593,7 +649,7 @@ impl Ghostpane {
 
     /// Runs `one` in the target's tab, or in the pair's pages at once. A pair's result shows each page, and with
     /// `compare`, how their URL and title differ.
-    async fn run<F, Fut>(&self, target: &Target, compare: bool, one: F) -> Result<CallToolResult, McpError>
+    async fn run<F, Fut>(&self, target: &Target, compare: Compare, one: F) -> Result<CallToolResult, McpError>
     where
         F: Fn(TabId) -> Fut,
         Fut: Future<Output = Result<String, String>>,
@@ -604,6 +660,12 @@ impl Ghostpane {
                 Ok(text) => Ok(CallToolResult::success(vec![ContentBlock::text(text)])),
                 Err(e) => error(e),
             };
+        };
+        let start = match compare {
+            _ if sides.len() < 2 => None,
+            Compare::No => None,
+            Compare::Yes => self.step_start(*a, *b).await.ok(),
+            Compare::From(start) => Some(start),
         };
         let in_a = async {
             if sides.contains(&Side::A) { Some(one(*a).await) } else { None }
@@ -628,33 +690,218 @@ impl Ghostpane {
                 out.push('\n');
             }
         }
-        if compare && sides.len() == 2 {
-            out.push_str(&self.pair_differences(*a, *b).await);
+        if let Some(start) = start {
+            out.push_str(&self.pair_differences(*pair, *a, *b, start).await);
         }
         let content = vec![ContentBlock::text(out)];
         Ok(if failed { CallToolResult::error(content) } else { CallToolResult::success(content) })
     }
 
-    /// How the pair's pages differ after an action: the URL's path and query (the origins differ by design, e.g.
-    /// two dev servers) and the title.
-    async fn pair_differences(&self, a: TabId, b: TabId) -> String {
+    /// Where a step starts in both pages of a pair.
+    async fn step_start(&self, a: TabId, b: TabId) -> Result<StepStart, String> {
         let (sa, sb) = tokio::join!(self.status(a, Instant::now()), self.status(b, Instant::now()));
-        let (Ok(sa), Ok(sb)) = (sa, sb) else { return String::new() };
-        let mut diffs = Vec::new();
-        let (pa, pb) = (path_of(sa["url"].as_str().unwrap_or("")), path_of(sb["url"].as_str().unwrap_or("")));
-        if pa != pb {
-            diffs.push(format!("  url: A {pa} | B {pb}"));
+        let (sa, sb) = (sa?, sb?);
+        let n = |s: &Value, k: &str| s[k].as_u64().unwrap_or(0);
+        Ok(StepStart {
+            net: (n(&sa, "net_count") as usize, n(&sb, "net_count") as usize),
+            console: (n(&sa, "console_next"), n(&sb, "console_next")),
+        })
+    }
+
+    /// How the pair's pages differ after a step that started at `start`:
+    /// - the URL's path and query (the origins differ by design, e.g. two dev servers) and the title;
+    /// - the pixels of the viewport, once both pages have stopped painting (masks left out);
+    /// - the outline (accessibility tree), paired like a pair's snapshot;
+    /// - the step's responses (method, path and status) and console errors and warnings.
+    async fn pair_differences(&self, pair: PairId, a: TabId, b: TabId, start: StepStart) -> String {
+        let masks = {
+            let mut pairs = self.pairs.lock().unwrap();
+            let state = pairs.entry(pair).or_default();
+            state.last = Some(start);
+            state.masks.clone()
+        };
+        let mut diffs: Vec<String> = Vec::new();
+        let (sa, sb) = tokio::join!(self.status(a, Instant::now()), self.status(b, Instant::now()));
+        if let (Ok(sa), Ok(sb)) = (sa, sb) {
+            let (pa, pb) = (path_of(sa["url"].as_str().unwrap_or("")), path_of(sb["url"].as_str().unwrap_or("")));
+            if pa != pb {
+                diffs.push(format!("url: A {pa} | B {pb}"));
+            }
+            let (ta, tb) = (sa["title"].as_str().unwrap_or(""), sb["title"].as_str().unwrap_or(""));
+            if ta != tb {
+                diffs.push(format!("title: A {ta:?} | B {tb:?}"));
+            }
         }
-        let (ta, tb) = (sa["title"].as_str().unwrap_or(""), sb["title"].as_str().unwrap_or(""));
-        if ta != tb {
-            diffs.push(format!("  title: A {ta:?} | B {tb:?}"));
+        match self.visual_difference(a, b, &masks).await {
+            Ok(Some(line)) => diffs.push(line),
+            Ok(None) => {}
+            Err(e) => diffs.push(format!("pixels: not compared ({e})")),
         }
+        let (oa, ob) = tokio::join!(
+            self.op(self.call(Request::StartOutline { tab: a }).await),
+            self.op(self.call(Request::StartOutline { tab: b }).await)
+        );
+        match (oa, ob) {
+            (Ok(oa), Ok(ob)) => {
+                let paired = ghostpane_core::compare::pair_outlines(
+                    oa["text"].as_str().unwrap_or(""),
+                    ob["text"].as_str().unwrap_or(""),
+                );
+                if !paired.differences.is_empty() {
+                    diffs.push(format!(
+                        "outline: {} changed, {} only in A, {} only in B",
+                        paired.changed, paired.only_a, paired.only_b
+                    ));
+                    diffs.extend(listed(&paired.differences, DIFF_LINES));
+                }
+            }
+            (Err(e), _) | (_, Err(e)) => diffs.push(format!("outline: not compared ({e})")),
+        }
+        diffs.extend(self.response_differences(a, b, start).await);
+        diffs.extend(self.console_differences(a, b, start).await);
         if diffs.is_empty() {
-            "== A and B: same URL path and title ==\n".into()
+            "== A and B: no differences (URL, title, pixels, outline, responses, console) ==\n".into()
         } else {
-            let text = format!("{}\n", diffs.join("\n"));
-            format!("== A and B differ ==\n{}", page_data("pair", &text))
+            let text = diffs.iter().map(|d| format!("{d}\n")).collect::<String>();
+            format!("== A and B differ ==\n{}\n", page_data(&format!("pair {pair}"), text.trim_end()))
         }
+    }
+
+    /// Waits until neither page has painted for a moment (at most [`STILL_MAX`]): animations, loading
+    /// spinners and late layout settle, and a caret's blink phase is long enough to pass.
+    async fn wait_still(&self, a: TabId, b: TabId) {
+        let deadline = Instant::now() + STILL_MAX;
+        let mut last: Option<(u64, u64)> = None;
+        let mut since = Instant::now();
+        while Instant::now() < deadline {
+            let (sa, sb) = tokio::join!(self.status(a, Instant::now()), self.status(b, Instant::now()));
+            let (Ok(sa), Ok(sb)) = (sa, sb) else { return };
+            let seqs = (sa["frame_seq"].as_u64().unwrap_or(0), sb["frame_seq"].as_u64().unwrap_or(0));
+            if last != Some(seqs) {
+                last = Some(seqs);
+                since = Instant::now();
+            } else if since.elapsed() >= STILL_FOR {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    /// The pixel difference of the pages' viewports, as one line, or `None` when they look the same.
+    async fn visual_difference(&self, a: TabId, b: TabId, masks: &[String]) -> Result<Option<String>, String> {
+        self.wait_still(a, b).await;
+        let (fa, fb) = tokio::join!(self.call(Request::FrameRgba { tab: a }), self.call(Request::FrameRgba { tab: b }));
+        let (fa, fb) = (fa?, fb?);
+        let size = |f: &Value| (f["width"].as_u64().unwrap_or(0) as u32, f["height"].as_u64().unwrap_or(0) as u32);
+        let ((wa, ha), (wb, hb)) = (size(&fa), size(&fb));
+        if (wa, ha) != (wb, hb) {
+            return Ok(Some(format!("pixels: the viewports differ in size (A {wa}×{ha}, B {wb}×{hb})")));
+        }
+        let decode = |f: &Value| {
+            base64::engine::general_purpose::STANDARD.decode(f["rgba"].as_str().unwrap_or("")).map_err(|e| e.to_string())
+        };
+        let (ra, rb) = (decode(&fa)?, decode(&fb)?);
+        // Masked elements and a focused field's caret, in each page.
+        let (ea, eb) = tokio::join!(self.op(self.call(Request::StartEval { tab: a, expression: rects_js(masks) }).await),
+            self.op(self.call(Request::StartEval { tab: b, expression: rects_js(masks) }).await));
+        let mut mask_rects: Vec<[i32; 4]> = Vec::new();
+        let mut fields: Vec<[i32; 4]> = Vec::new();
+        for e in [ea, eb].into_iter().flatten() {
+            mask_rects.extend(rects(&e["value"]["masks"]));
+            fields.extend(rects(&e["value"]["focused"]));
+        }
+        let d = tokio::task::spawn_blocking(move || {
+            ghostpane_core::pixeldiff::diff(&ra, &rb, wa, ha, &mask_rects, ghostpane_core::pixeldiff::THRESHOLD)
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+        // A caret blinks: a thin region inside a focused field of either page isn't a difference.
+        let caret = |r: &[u32; 4]| {
+            r[2] <= 3
+                && fields.iter().any(|f| {
+                    r[0] as i32 >= f[0] && r[1] as i32 >= f[1]
+                        && (r[0] + r[2]) as i32 <= f[0] + f[2] && (r[1] + r[3]) as i32 <= f[1] + f[3]
+                })
+        };
+        let regions: Vec<&[u32; 4]> = d.regions.iter().filter(|r| !caret(r)).collect();
+        if regions.is_empty() {
+            return Ok(None);
+        }
+        let listed: Vec<String> = regions.iter().take(5).map(|r| format!("{},{} {}×{}", r[0], r[1], r[2], r[3])).collect();
+        let more = if regions.len() > 5 { format!(" and {} more", regions.len() - 5) } else { String::new() };
+        Ok(Some(format!(
+            "pixels: {:.2}% of the viewport differs, in {} region{} (x,y w×h): {}{more}",
+            d.ratio() * 100.0,
+            regions.len(),
+            if regions.len() == 1 { "" } else { "s" },
+            listed.join("; ")
+        )))
+    }
+
+    /// The step's responses that differ: requests only one page made, and the same request with another status.
+    async fn response_differences(&self, a: TabId, b: TabId, start: StepStart) -> Vec<String> {
+        let list = |tab, since| self.call(Request::NetList { tab, since, url_contains: None, limit: 500, own: true });
+        let (la, lb) = tokio::join!(list(a, start.net.0), list(b, start.net.1));
+        let (Ok(la), Ok(lb)) = (la, lb) else { return Vec::new() };
+        let statuses = |l: &Value| {
+            let mut by: std::collections::BTreeMap<String, Vec<i64>> = Default::default();
+            for i in l["items"].as_array().into_iter().flatten() {
+                let key = format!("{} {}", i["method"].as_str().unwrap_or("GET"), path_of(i["url"].as_str().unwrap_or("")));
+                by.entry(key).or_default().push(i["status"].as_i64().unwrap_or(0));
+            }
+            by.values_mut().for_each(|v| v.sort_unstable());
+            by
+        };
+        let (sa, sb) = (statuses(&la), statuses(&lb));
+        let mut lines = Vec::new();
+        for (key, va) in &sa {
+            match sb.get(key) {
+                None => lines.push(format!("only in A: {key} {}", join_statuses(va))),
+                Some(vb) if vb != va => lines.push(format!("status: {key} A {} | B {}", join_statuses(va), join_statuses(vb))),
+                Some(_) => {}
+            }
+        }
+        for (key, vb) in &sb {
+            if !sa.contains_key(key) {
+                lines.push(format!("only in B: {key} {}", join_statuses(vb)));
+            }
+        }
+        if lines.is_empty() {
+            return lines;
+        }
+        let mut out = vec![format!("responses: {} differ", lines.len())];
+        out.extend(listed(&lines, DIFF_LINES));
+        out
+    }
+
+    /// Console errors and warnings of the step that only one page logged (origins left out of the comparison).
+    async fn console_differences(&self, a: TabId, b: TabId, start: StepStart) -> Vec<String> {
+        let (ca, cb) = tokio::join!(
+            self.call(Request::Console { tab: a, since: start.console.0 }),
+            self.call(Request::Console { tab: b, since: start.console.1 })
+        );
+        let (Ok(ca), Ok(cb)) = (ca, cb) else { return Vec::new() };
+        let messages = |c: &Value| -> Vec<String> {
+            c["items"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|m| {
+                    let level = if m["error"] == true { "error" } else { "warning" };
+                    format!("{level}: {}", strip_origins(m["text"].as_str().unwrap_or("")))
+                })
+                .collect()
+        };
+        let (ma, mb) = (messages(&ca), messages(&cb));
+        let mut lines = Vec::new();
+        lines.extend(ma.iter().filter(|m| !mb.contains(m)).map(|m| format!("A {m}")));
+        lines.extend(mb.iter().filter(|m| !ma.contains(m)).map(|m| format!("B {m}")));
+        if lines.is_empty() {
+            return lines;
+        }
+        let mut out = vec![format!("console: {} message{} only one page logged", lines.len(), if lines.len() == 1 { "" } else { "s" })];
+        out.extend(listed(&lines, DIFF_LINES).into_iter().map(|l| short(&l, 300)));
+        out
     }
 
     /// Opens a tab, retrying while its profile starts (a profile opened just now starts asynchronously).
@@ -674,7 +921,6 @@ impl Ghostpane {
     }
 
     async fn goto_one(&self, tab: TabId, url: &str) -> Result<String, String> {
-        let _turn = self.lock_tab(tab).await;
         let before = self.net_count(tab).await?;
         let started = Instant::now();
         self.call(Request::Goto { tab, url: url.to_string() }).await?;
@@ -682,7 +928,6 @@ impl Ghostpane {
     }
 
     async fn click_one(&self, tab: TabId, reference: String) -> Result<String, String> {
-        let _turn = self.lock_tab(tab).await;
         let before = self.net_count(tab).await?;
         let started = Instant::now();
         self.op(self.call(Request::StartClickRef { tab, reference }).await).await?;
@@ -690,7 +935,6 @@ impl Ghostpane {
     }
 
     async fn type_one(&self, tab: TabId, reference: Option<String>, text: String, submit: bool) -> Result<String, String> {
-        let _turn = self.lock_tab(tab).await;
         let before = self.net_count(tab).await?;
         let started = Instant::now();
         match reference {
@@ -704,7 +948,6 @@ impl Ghostpane {
     }
 
     async fn press_one(&self, tab: TabId, key: String) -> Result<String, String> {
-        let _turn = self.lock_tab(tab).await;
         let before = self.net_count(tab).await?;
         let started = Instant::now();
         self.call(Request::Press { tab, key }).await?;
@@ -712,7 +955,6 @@ impl Ghostpane {
     }
 
     async fn scroll_one(&self, tab: TabId, amount: i32) -> Result<String, String> {
-        let _turn = self.lock_tab(tab).await;
         let before = self.net_count(tab).await?;
         let started = Instant::now();
         self.call(Request::Scroll { tab, dx: 0, dy: amount }).await?;
@@ -787,6 +1029,59 @@ fn path_of(url: &str) -> &str {
     }
 }
 
+/// Lines of a difference list, indented, at most `max` with a note on the rest.
+fn listed(lines: &[String], max: usize) -> Vec<String> {
+    let mut out: Vec<String> = lines.iter().take(max).map(|l| format!("  {l}")).collect();
+    if lines.len() > max {
+        out.push(format!("  … and {} more", lines.len() - max));
+    }
+    out
+}
+
+fn join_statuses(statuses: &[i64]) -> String {
+    statuses.iter().map(i64::to_string).collect::<Vec<_>>().join(",")
+}
+
+/// Leaves out the scheme, host and port of URLs in a text (two builds run on different origins).
+fn strip_origins(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(i) = rest.find("://") {
+        let scheme_start = rest[..i].rfind(|c: char| !c.is_ascii_alphanumeric()).map_or(0, |p| p + 1);
+        out.push_str(&rest[..scheme_start]);
+        let after = &rest[i + 3..];
+        let end = after.find(|c: char| c == '/' || c.is_whitespace() || c == '"' || c == '\'').unwrap_or(after.len());
+        rest = &after[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Script (isolated world) that measures the masked elements and a focused editable field, as [x, y, w, h].
+fn rects_js(masks: &[String]) -> String {
+    let selectors = serde_json::to_string(masks).unwrap_or_else(|_| "[]".into());
+    format!(
+        "(() => {{ const box = e => {{ const r = e.getBoundingClientRect(); \
+         return [r.x, r.y, r.width, r.height].map(Math.round); }}; \
+         const masks = {selectors}.flatMap(s => {{ try {{ return [...document.querySelectorAll(s)].map(box); }} \
+         catch (_) {{ return []; }} }}); \
+         const f = document.activeElement; \
+         const editable = f && (f.isContentEditable || /^(INPUT|TEXTAREA)$/.test(f.tagName)); \
+         return {{ masks, focused: editable ? [box(f)] : [] }}; }})()"
+    )
+}
+
+fn rects(v: &Value) -> Vec<[i32; 4]> {
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| {
+            let r: Vec<i32> = r.as_array()?.iter().filter_map(|n| n.as_i64().map(|n| n as i32)).collect();
+            (r.len() == 4).then(|| [r[0], r[1], r[2], r[3]])
+        })
+        .collect()
+}
+
 /// Applies a snapshot's `find` and writes its head line.
 fn outline_view(head: String, outline: &str, find: &Option<String>) -> (String, String) {
     match find {
@@ -856,9 +1151,12 @@ impl Ghostpane {
                     }
                 }
             }
+            self.pairs.lock().unwrap().insert(pair, PairState { masks: a.mask.clone().unwrap_or_default(), last: None });
             let target = Target::Pair { pair, a: ta, b: tb, sides: vec![Side::A, Side::B] };
             let before = HashMap::from([(ta, before_a), (tb, before_b)]);
-            let mut result = self.run(&target, true, |tab| self.action_text(tab, started, before[&tab])).await?;
+            let start = StepStart { net: (before_a, before_b), console: (0, 0) };
+            let mut result =
+                self.run(&target, Compare::From(start), |tab| self.action_text(tab, started, before[&tab])).await?;
             result.content.insert(
                 0,
                 ContentBlock::text(format!("pair {pair}: page A is tab {ta}, page B is tab {tb}; pass pair {pair} to act in both")),
@@ -867,6 +1165,28 @@ impl Ghostpane {
         }
         .await;
         self.end(log, result)
+    }
+
+    #[tool(description = "Compare a pair's pages now, without acting: URL path, title, pixels of the viewport, the \
+        outline, and the responses and console messages since the pair's last step. Every action on a pair reports \
+        the same after its step; use this after waiting, or to look again.")]
+    async fn compare_check(&self, Parameters(a): Parameters<PairArgs>) -> Result<CallToolResult, McpError> {
+        let target = match self.target(&On { tab: None, pair: Some(a.pair), side: None }).await {
+            Ok(t) => t,
+            Err(e) => return error(e),
+        };
+        let Target::Pair { pair, a: ta, b: tb, .. } = target else { return error("not a pair") };
+        let log = self.begin_on(&target, "compare_check", String::new(), None, &a.why).await;
+        let last = self.pairs.lock().unwrap().get(&pair).and_then(|p| p.last);
+        let start = match last {
+            Some(start) => start,
+            None => match self.step_start(ta, tb).await {
+                Ok(start) => start,
+                Err(e) => return self.end_on(log, error(e)),
+            },
+        };
+        let text = format!("pair {pair}\n{}", self.pair_differences(pair, ta, tb, start).await);
+        self.end_on(log, Ok(CallToolResult::success(vec![ContentBlock::text(text)])))
     }
 
     #[tool(description = "Navigate a tab (or both pages of a pair) to a URL and wait for it to load. With a pair, \
@@ -878,11 +1198,12 @@ impl Ghostpane {
         };
         let log = self.begin_on(&target, "goto", a.url.clone(), None, &a.why).await;
         let result = async {
+            let _turns = self.lock_target(&target).await;
             if let Err(e) = self.agent_turn().await {
                 return error(e);
             }
             let pair = matches!(target, Target::Pair { .. });
-            self.run(&target, true, |tab| {
+            self.run(&target, Compare::Yes, |tab| {
                 let url = a.url.clone();
                 async move {
                     // A path goes to the page's own origin: the two builds usually run on different ports.
@@ -974,10 +1295,11 @@ impl Ghostpane {
         };
         let log = self.begin_on(&target, "click", String::new(), Some(&refs), &a.why).await;
         let result = async {
+            let _turns = self.lock_target(&target).await;
             if let Err(e) = self.agent_turn().await {
                 return error(e);
             }
-            self.run(&target, true, |tab| self.click_one(tab, refs[&tab].clone())).await
+            self.run(&target, Compare::Yes, |tab| self.click_one(tab, refs[&tab].clone())).await
         }
         .await;
         self.end_on(log, result)
@@ -999,10 +1321,11 @@ impl Ghostpane {
         };
         let log = self.begin_on(&target, "type", typed(&a.text, a.submit == Some(true)), refs.as_ref(), &a.why).await;
         let result = async {
+            let _turns = self.lock_target(&target).await;
             if let Err(e) = self.agent_turn().await {
                 return error(e);
             }
-            self.run(&target, true, |tab| {
+            self.run(&target, Compare::Yes, |tab| {
                 let reference = refs.as_ref().map(|r| r[&tab].clone());
                 self.type_one(tab, reference, a.text.clone(), a.submit == Some(true))
             })
@@ -1020,10 +1343,11 @@ impl Ghostpane {
         };
         let log = self.begin_on(&target, "press", a.key.clone(), None, &a.why).await;
         let result = async {
+            let _turns = self.lock_target(&target).await;
             if let Err(e) = self.agent_turn().await {
                 return error(e);
             }
-            self.run(&target, true, |tab| self.press_one(tab, a.key.clone())).await
+            self.run(&target, Compare::Yes, |tab| self.press_one(tab, a.key.clone())).await
         }
         .await;
         self.end_on(log, result)
@@ -1039,10 +1363,11 @@ impl Ghostpane {
         let amount = a.amount.unwrap_or(600);
         let log = self.begin_on(&target, "scroll", format!("{amount} px"), None, &a.why).await;
         let result = async {
+            let _turns = self.lock_target(&target).await;
             if let Err(e) = self.agent_turn().await {
                 return error(e);
             }
-            self.run(&target, true, |tab| self.scroll_one(tab, amount)).await
+            self.run(&target, Compare::Yes, |tab| self.scroll_one(tab, amount)).await
         }
         .await;
         self.end_on(log, result)
@@ -1058,7 +1383,7 @@ impl Ghostpane {
         let log = self.begin_on(&target, "wait_for", waited(&a.text, &a.response_url_contains), None, &a.why).await;
         let timeout = Duration::from_millis(a.timeout_ms.unwrap_or(15_000));
         let result = self
-            .run(&target, false, |tab| self.wait_one(tab, a.text.clone(), a.response_url_contains.clone(), timeout))
+            .run(&target, Compare::Yes, |tab| self.wait_one(tab, a.text.clone(), a.response_url_contains.clone(), timeout))
             .await;
         self.end_on(log, result)
     }
@@ -1214,7 +1539,7 @@ impl Ghostpane {
             Err(e) => return error(e),
         };
         let log = self.begin_on(&target, "eval", short(&a.expression, 80), None, &a.why).await;
-        let result = self.run(&target, false, |tab| self.eval_one(tab, a.expression.clone())).await;
+        let result = self.run(&target, Compare::No, |tab| self.eval_one(tab, a.expression.clone())).await;
         self.end_on(log, result)
     }
 

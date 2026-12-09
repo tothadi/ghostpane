@@ -56,6 +56,12 @@ pub enum Request {
     PairRef { pair: PairId, reference: String },
     /// `prefers-reduced-motion: reduce` for a tab of a pair (an operation).
     StartReduceMotion { tab: TabId },
+    /// The page's outline without new references (an operation).
+    StartOutline { tab: TabId },
+    /// The tab's latest frame in CSS pixels: `{"width", "height", "rgba": base64}`.
+    FrameRgba { tab: TabId },
+    /// The page's console errors and warnings with `seq >= since`.
+    Console { tab: TabId, since: u64 },
     /// Who has control: `{"agent": bool, "request": ...}`.
     Control,
     /// Control goes back to the agent (a handoff timed out).
@@ -88,6 +94,9 @@ impl Request {
             | Request::NetGet { tab, .. }
             | Request::Screenshot { tab }
             | Request::StartReduceMotion { tab }
+            | Request::StartOutline { tab }
+            | Request::FrameRgba { tab }
+            | Request::Console { tab, .. }
             | Request::Close { tab } => Some(*tab),
             Request::ActionBegin { tab, .. } | Request::Show { tab } | Request::Handoff { tab, .. } => *tab,
             Request::OpenTab { .. }
