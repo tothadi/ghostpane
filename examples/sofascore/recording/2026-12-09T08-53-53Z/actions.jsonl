@@ -1,0 +1,22 @@
+{"detail":"https://www.sofascore.com/","end":39598,"error":null,"id":1,"reason":"Open SofaScore home page","t":36538,"tab":null,"tool":"open"}
+{"detail":"","end":42129,"error":null,"id":2,"reason":"Find the consent dialog","t":41909,"tab":1,"tool":"snapshot"}
+{"detail":"","end":45166,"error":null,"id":3,"reason":"Check consent dialog buttons","t":45105,"tab":1,"tool":"screenshot"}
+{"detail":"e755 button \"adatvédelmi beállításokat\"","end":49513,"error":null,"id":4,"reason":"Open privacy settings to decline consent","t":48642,"tab":1,"tool":"click"}
+{"detail":"","end":51883,"error":null,"id":5,"reason":"See the privacy settings panel","t":51818,"tab":1,"tool":"screenshot"}
+{"detail":"","end":55026,"error":null,"id":6,"reason":"Get ref of Confirm choices button","t":54850,"tab":1,"tool":"snapshot"}
+{"detail":"e877 button \"Választások megerősítése\"","end":67738,"error":null,"id":7,"reason":"Decline consent: confirm with all consents off","t":66785,"tab":1,"tool":"click"}
+{"detail":"","end":73512,"error":null,"id":8,"reason":"Refresh refs after consent closed","t":73378,"tab":1,"tool":"snapshot"}
+{"detail":"e680 button","end":77201,"error":null,"id":9,"reason":"Close language prompt, keep English","t":76434,"tab":1,"tool":"click"}
+{"detail":"e61 button \"Today Calendar\"","end":77978,"error":null,"id":10,"reason":"Open the date calendar to pick 2 Dec","t":77205,"tab":1,"tool":"click"}
+{"detail":"","end":79934,"error":null,"id":11,"reason":"See the calendar popup","t":79874,"tab":1,"tool":"screenshot"}
+{"detail":"","end":82546,"error":null,"id":12,"reason":"Get ref for 2 December in the calendar","t":82417,"tab":1,"tool":"snapshot"}
+{"detail":"e75 button \"2 December 2026 2\"","end":85598,"error":null,"id":13,"reason":"Pick 2 December 2026, the match day","t":84901,"tab":1,"tool":"click"}
+{"detail":"","end":88889,"error":null,"id":14,"reason":"Find Liverpool–Sunderland in the 2 Dec list","t":88698,"tab":1,"tool":"snapshot"}
+{"detail":"e75 link \"02/12/26 FT Liverpool Sunderland 2 1 Favourite Liverpool FC - Sunderland\"","end":92658,"error":null,"id":15,"reason":"Open Liverpool–Sunderland match","t":91939,"tab":1,"tool":"click"}
+{"detail":"","end":95789,"error":null,"id":16,"reason":"Locate the match panel and Lineups tab","t":95745,"tab":1,"tool":"screenshot"}
+{"detail":"","end":98329,"error":null,"id":17,"reason":"Get ref for the Lineups tab","t":98210,"tab":1,"tool":"snapshot"}
+{"detail":"e447 tab \"Lineups\"","end":101297,"error":null,"id":18,"reason":"Open the Lineups tab","t":100425,"tab":1,"tool":"click"}
+{"detail":"","end":104522,"error":null,"id":19,"reason":"Find Szoboszlai in the lineups","t":104386,"tab":1,"tool":"snapshot"}
+{"detail":"e492 \"D. Szoboszlai\"","end":107740,"error":null,"id":20,"reason":"Open Szoboszlai's match stats from lineup","t":107026,"tab":1,"tool":"click"}
+{"detail":"#175","end":109986,"error":null,"id":21,"reason":"Read Szoboszlai's match statistics JSON","t":109978,"tab":1,"tool":"network_get"}
+{"detail":"","end":112138,"error":null,"id":22,"reason":"Task done, close the tab","t":112130,"tab":1,"tool":"close"}
