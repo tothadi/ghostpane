@@ -16,3 +16,5 @@ serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
 tokio = { version = "1.54", features = ["rt", "macros", "sync", "time", "io-std", "fs", "net", "signal"] }
 base64 = "0.22"
+jpeg-encoder = "0.7"
+png.workspace = true

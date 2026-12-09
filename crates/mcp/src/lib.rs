@@ -7,6 +7,7 @@
 pub mod bridge;
 mod host;
 mod http;
+mod report;
 mod server;
 
 pub use host::{Handled, Host};

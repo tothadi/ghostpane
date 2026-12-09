@@ -11,7 +11,8 @@ button only B has), starts `ghostpane serve` and checks over MCP:
   - `type` and `click` on a pair reference act in both pages, along the same mouse path (shared input seed);
   - an element only one page has needs `side`; a snapshot of one tab alone makes the pair's references stale;
   - each step reports how the pages differ: outline, pixels (masks left out), responses and console errors;
-  - `goto` with a path stays on each page's origin and reports the titles that differ; `close` closes both.
+  - `goto` with a path stays on each page's origin and reports the titles that differ; `close` closes both;
+  - `compare_report` writes report.html and report.json with every compared step and its images.
 """
 
 import json
@@ -169,6 +170,24 @@ try:
     assert f"closed tab {tab_a}" in closed and f"closed tab {tab_b}" in closed, closed
     failed, text = s.tool("snapshot", pair=pair)
     assert failed and f"pair {pair}" in text, text
+
+    # The report, also after the pair's tabs closed: every compared step, with its images.
+    reported = ok(s.tool("compare_report", pair=pair))
+    print(reported.splitlines()[1])
+    html_path = re.search(r"report: (\S+report\.html)", reported).group(1)
+    report_dir = os.path.dirname(html_path)
+    with open(os.path.join(report_dir, "report.json")) as f:
+        data = json.load(f)
+    tools = [step["tool"] for step in data["steps"]]
+    assert tools == ["compare_open", "type", "click", "wait_for", "goto", "compare_check"], tools
+    first = data["steps"][0]
+    for image in (first["image_a"], first["image_b"], first["image_diff"]):
+        assert image and os.path.getsize(os.path.join(report_dir, image)) > 0, first
+    clicked_step = data["steps"][2]
+    assert "only in B: GET /missing.json 500" in "\n".join(clicked_step["differences"]), clicked_step
+    with open(html_path) as f:
+        page = f.read()
+    assert "<b>6</b>steps" in page and 'src="step-001-diff.png"' in page and "<script" not in page, page[:500]
     s.end()
 finally:
     server.stop()

@@ -125,7 +125,11 @@ and the CEF update workflow. Next: M5 (Windows), after the homelab RAM upgrade.
   still 300 ms, at most 3 s), the outline (`Runtime::outline`: a snapshot that keeps the tab's references), the
   step's own responses and the console. Console errors and warnings come from `DisplayHandler::on_console_message`
   (browser side, `PageState::console`, the newest 200), never `Runtime.enable`. A blinking caret is a thin region
-  in a focused field: dropped.
+  in a focused field: dropped. Each compared step goes into the client's `PairState` (`report::StepRecord`, the first
+  500) and its images into the report directory right away (A and B JPEG, the diff PNG with framed regions);
+  `compare_report` writes `report.html` (`crates/mcp/src/report.rs`: escaped page text, links only to its own file
+  names) and `report.json`. The directory comes from the host (`Request::CompareRoot`): the recording's `compare/`,
+  else `compare-reports/` beside the profiles directory, pruned to the newest 50.
 * MCP actions on one tab take turns (a per-tab lock in the server): agents send tool calls in parallel, and a click
   measured while an earlier click is still closing a dialog lands on the dialog.
 * Tab ownership (`crates/mcp/src/host.rs`): every MCP client (the stdio connection, each HTTP session) has its own

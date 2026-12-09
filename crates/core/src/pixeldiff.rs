@@ -42,6 +42,31 @@ impl VisualDiff {
     }
 }
 
+/// Draws a frame (2 pixels, red) around each region onto an RGBA image, so small differences stand out.
+pub fn frame_regions(rgba: &mut [u8], width: u32, height: u32, regions: &[[u32; 4]]) {
+    const PAD: u32 = 3;
+    let mut put = |x: u32, y: u32| {
+        if x < width && y < height {
+            let o = ((y * width + x) * 4) as usize;
+            rgba[o..o + 4].copy_from_slice(&[230, 30, 60, 255]);
+        }
+    };
+    for r in regions {
+        let (x0, y0) = (r[0].saturating_sub(PAD), r[1].saturating_sub(PAD));
+        let (x1, y1) = (r[0] + r[2] + PAD, r[1] + r[3] + PAD);
+        for t in 0..2 {
+            for x in x0..=x1 {
+                put(x, y0 + t);
+                put(x, y1.saturating_sub(t));
+            }
+            for y in y0..=y1 {
+                put(x0 + t, y);
+                put(x1.saturating_sub(t), y);
+            }
+        }
+    }
+}
+
 /// The default threshold: 0 is exact, 1 lets everything pass.
 pub const THRESHOLD: f64 = 0.1;
 /// The largest YIQ difference (black against white).

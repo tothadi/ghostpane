@@ -62,6 +62,8 @@ pub enum Request {
     FrameRgba { tab: TabId },
     /// The page's console errors and warnings with `seq >= since`.
     Console { tab: TabId, since: u64 },
+    /// Where compare reports go: `{"dir": path, "prune": bool}` (prune: GhostPane keeps only the newest there).
+    CompareRoot,
     /// Who has control: `{"agent": bool, "request": ...}`.
     Control,
     /// Control goes back to the agent (a handoff timed out).
@@ -107,6 +109,7 @@ impl Request {
             | Request::PairTabs { .. }
             | Request::PairSetRefs { .. }
             | Request::PairRef { .. }
+            | Request::CompareRoot
             | Request::Control
             | Request::HandBack
             | Request::Hide

@@ -80,6 +80,8 @@ migrated version), use compare mode instead of two tabs:
    console errors only one page logged. Report every difference with the step it appeared at; a screenshot of the
    pair shows a pixel difference.
 5. `compare_check` compares again without acting, e.g. after `wait_for`.
+6. At the end, `compare_report` writes the report (also after `close`) and tells where `report.html` is: give the
+   user that path with your summary.
 
 `goto` on a pair takes a path (`/orders/new`) that each page opens on its own origin. Snapshotting one tab of the
 pair alone makes the pair's references stale; take a pair snapshot again. Elements that change by themselves (a

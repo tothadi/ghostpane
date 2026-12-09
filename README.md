@@ -211,7 +211,12 @@ ports). After every step on a pair, GhostPane compares the pages and the result 
 - the step's responses (requests only one page made, and statuses that differ) and the console errors and warnings
   only one page logged (read in the browser process, which the page can't see).
 
-`compare_check` compares the pages without acting. Both builds should read the same data (the same backend or
+`compare_check` compares the pages without acting. `compare_report` writes the pair's report, also after `close`:
+a `report.html` that opens from disk (no scripts, nothing from elsewhere) and a `report.json`, next to each step's
+screenshots of page A and B (JPEG) and an image of the differing pixels with their regions framed (PNG). The images
+are written as the steps happen. Reports go into the recording (`compare/` in the run's directory) with `--record`,
+else into `compare-reports/` beside the profiles directory (the service's data directory), where GhostPane keeps the
+newest 50. A report keeps a pair's first 500 steps. Both builds should read the same data (the same backend or
 fixtures), or every difference is about the data. GhostPane can't freeze a page's clock or random values (that would
 mean touching the page's main world): mask such elements.
 
