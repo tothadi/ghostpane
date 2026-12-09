@@ -194,6 +194,9 @@ _, text = tool("open", url=PAGE)
 tab = int(text.split()[1])
 _, snap = tool("snapshot", tab=tab)
 assert "[ref=e1]" in snap and "<page-data" in snap
+# find keeps the matching lines with the full outline's references.
+_, found = tool("snapshot", tab=tab, find="LOAD DATA")
+assert "1 of " in found and 'button "Load data" [ref=e2]' in found and "textbox" not in found, found
 # Sent together, the click must wait for the typing: actions on one tab take turns.
 _, clicked = tools_in_parallel(("type", {"tab": tab, "ref": "e1", "text": "Messi 10"}), ("click", {"tab": tab, "ref": "e2"}))
 assert "data.json?q=Messi%2010" in clicked, "the click should run after the typing and load data.json"
