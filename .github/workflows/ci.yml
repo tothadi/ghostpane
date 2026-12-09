@@ -32,6 +32,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       app: ${{ steps.diff.outputs.app }}
+      deps: ${{ steps.deps.outputs.deps }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -44,9 +45,9 @@ jobs:
           EVENT: ${{ github.event_name }}
         run: |
           # main and development: a merge commit is compared with the head it merges (`HEAD^2`), which CI built and
-          # tested already (a pull request's checks are required). Same code means no macOS build again (on development
-          # the Linux jobs run anyway, see below; on main nothing runs); the release workflow publishes the packages
-          # of the tested run. If development moved on meanwhile, the code differs and CI builds. A plain push is
+          # tested already (a pull request's checks are required). Same code means no build again (on development
+          # the Linux jobs run when the dependencies changed, see below); the release workflow publishes the
+          # packages of the tested run. If development moved on meanwhile, the code differs and CI builds. A plain push is
           # compared with the commit before it.
           case "$GITHUB_REF_NAME" in
             main | development) base=$(git rev-parse -q --verify 'HEAD^2' || echo "$BEFORE") ;;
@@ -65,13 +66,31 @@ jobs:
             echo "app=false" >> "$GITHUB_OUTPUT"
           fi
 
-  # On development the Linux jobs always run (Linux runners are plentiful and quick): a merge of code CI tested
-  # already skips only the macOS job, and the development branch's caches, which every new branch starts from, stay
-  # fresh.
+      # The Rust cache's key comes from Cargo.lock and the Cargo.toml files (Swatinem/rust-cache), and a cache whose
+      # key exists isn't saved again. development's caches, which new branches start from, need a new build only when
+      # a push changes them.
+      - name: Did development's dependencies change?
+        id: deps
+        if: github.ref == 'refs/heads/development'
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          before=$(git rev-parse -q --verify 'HEAD^1' || echo "$BEFORE")
+          if [ -z "$before" ] || ! git cat-file -e "$before^{commit}" 2>/dev/null \
+            || ! git diff --quiet "$before" HEAD -- Cargo.lock '*Cargo.toml'; then
+            echo "Dependencies or versions changed: the Linux jobs refresh development's caches."
+            echo "deps=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "deps=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  # A merge of code CI tested already builds nothing, except on development when it changes Cargo.lock or a
+  # Cargo.toml (a version bump, a dependency or CEF update): the Linux jobs then save development's new caches,
+  # which every new branch starts from.
   linux:
     name: Linux x64
     needs: changes
-    if: needs.changes.outputs.app == 'true' || github.ref == 'refs/heads/development'
+    if: needs.changes.outputs.app == 'true' || needs.changes.outputs.deps == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -177,7 +196,7 @@ jobs:
   linux-package:
     name: Linux package
     needs: changes
-    if: needs.changes.outputs.app == 'true' || github.ref == 'refs/heads/development'
+    if: needs.changes.outputs.app == 'true' || needs.changes.outputs.deps == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:

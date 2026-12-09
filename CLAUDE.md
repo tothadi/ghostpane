@@ -105,8 +105,10 @@ and the CEF update workflow. Next: M5 (Windows), after the homelab RAM upgrade.
   were cancelled "not acquired by Runner"), so macOS is one job (`macOS arm64`: debug app, clippy, tests, then the
   release app and cask); rerun such a job (`gh run rerun ID --failed`). A merge into main or development is
   compared with the head it merges (`HEAD^2`), which CI tested already (a pull request's checks are required): when
-  the code matches, main builds nothing and development runs only the Linux jobs (quick, and they keep development's
-  caches fresh for new branches); when development moved on meanwhile, it differs and CI builds all.
+  the code matches, nothing builds, except the Linux jobs on development when the merge changes `Cargo.lock` or a
+  `Cargo.toml`: `Swatinem/rust-cache` keys on them (and on rustc) and doesn't save a key that exists, so only then do
+  development's caches, which new branches start from, need a new build. When development moved on meanwhile, the
+  code differs and CI builds all.
 * macOS kills (SIGKILL, exit 137, no output) every new launch of a binary that was overwritten in place while an
   older copy still runs, e.g. an agent's MCP server. The bundler therefore deletes the old `.app` first; after a
   rebuild, reconnect running MCP clients (`/mcp` in Claude Code).
