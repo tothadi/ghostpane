@@ -134,7 +134,11 @@ and the CEF update workflow. Next: M5 (Windows), after the homelab RAM upgrade.
   exits with 75 (launchd `KeepAlive.SuccessfulExit=false`, systemd `Restart=on-failure` start the new one); a
   removed one exits with 0. `bench/local/service_check.sh` replaces the binary with a copy to test it. Homebrew runs `uninstall launchctl:` on upgrades too (it deletes the plist), so
   the cask only has it under `zap`. On Linux the unit runs the binary by the path it was started with (Homebrew's
-  Cellar path changes with each version, `bin/ghostpane` doesn't).
+  Cellar path changes with each version, `bin/ghostpane` doesn't). Chromium moves the browser process out of the
+  unit's cgroup into a scope of its own (`app-org.chromium.Chromium-PID.scope`, `components/dbus/xdg/systemd.cc`,
+  for the XDG desktop portal; every D-Bus portal user triggers it), so journald files GhostPane's lines after the
+  start under that scope: read the log with `service::JOURNAL_MATCH` (unit or identifier), not `-u ghostpane`.
+  systemd still tracks the main PID, so stop and restart work.
 * Request contexts (one per profile) initialize asynchronously; `Runtime::open_tab` returns `NOT_READY` until
   `on_request_context_initialized`, and callers retry. Creating a browser on an uninitialized context fails.
 * Page access goes through in-process DevTools calls (`engine::devtools`, `SendDevToolsMessage`, results via a

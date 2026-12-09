@@ -14,7 +14,10 @@ log() {
   if [ "$(uname)" = Darwin ]; then
     tail -50 ~/Library/Logs/GhostPane/service.log 2>/dev/null || true
   else
-    journalctl --user -u ghostpane --no-pager -n 50 2>/dev/null || true
+    # The match `ghostpane service status` prints (crates/cli/src/service.rs, JOURNAL_MATCH).
+    journalctl --user --no-pager -n 50 \
+      USER_UNIT=ghostpane.service + _SYSTEMD_USER_UNIT=ghostpane.service + SYSLOG_IDENTIFIER=ghostpane \
+      2>/dev/null || true
   fi
 }
 trap 'echo "service check failed; service log:"; log; "$B" service uninstall 2>/dev/null || true' ERR
@@ -57,11 +60,7 @@ done
 if [ -z "$new_pid" ] || [ "$new_pid" = "$old_pid" ]; then
   echo "the service didn't restart after its binary was replaced"; false
 fi
-# The first run's line is checked in the launchd log only: in CI, the systemd journal had none of GhostPane's own
-# stderr lines after its start (issue #61).
-if [ "$(uname)" = Darwin ]; then
-  log | grep -q 'the new binary runs: ghostpane '
-fi
+log | grep -q 'the new binary runs: ghostpane '
 echo "the service ran the new binary and restarted (pid $old_pid -> $new_pid)"
 for _ in $(seq 1 30); do "$B" service status > /dev/null && break; sleep 2; done
 "$B" service status

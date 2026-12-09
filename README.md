@@ -179,7 +179,10 @@ the service restarts on the new one; agents connected through `mcp --shared` get
 gone). A memory guard keeps a leak from taking the machine down: above `--memory-limit` (by default 40% of the
 machine's memory, between 2 and 8 GB) GhostPane's browser process exits and the service restarts it; above two thirds
 of it the window closes and the webhook gets a `memory` event. Without the service, `mcp --shared` runs a browser of its own on the service's profiles. On a Linux server
-without a desktop, `loginctl enable-linger` keeps the service running without a login session.
+without a desktop, `loginctl enable-linger` keeps the service running without a login session. The log is in
+`~/Library/Logs/GhostPane/service.log` on macOS. On Linux it is in the journal:
+`journalctl --user USER_UNIT=ghostpane.service + _SYSTEMD_USER_UNIT=ghostpane.service + SYSLOG_IDENTIFIER=ghostpane`.
+`-u ghostpane` alone misses most of it, because Chromium moves the browser process into a systemd scope of its own.
 
 `ghostpane mcp [--show] [--profile NAME] [--profiles DIR]` serves the tools over stdio: `open`, `goto`, `snapshot`,
 `click`, `type`, `press`, `scroll`, `wait_for`, `network_list`, `network_get`, `page_fetch`, `eval`, `screenshot`,
