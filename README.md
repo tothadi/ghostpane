@@ -200,8 +200,20 @@ pairs the two outlines (a patience diff of their accessibility trees, so differe
 pairs up): a line both pages have is shown once, `~` marks an element whose name, value or state differs, and
 `[A only]` and `[B only]` what one page lacks. One reference then means the element in each page; an element only
 one page has needs `side`. A path given to `goto` on a pair stays on each page's origin (two dev servers on two
-ports), and an action's result tells where the URL path or the title differ. Both builds should read the same data
-(the same backend or fixtures), or every difference is about the data.
+ports). After every step on a pair, GhostPane compares the pages and the result lists what differs:
+
+- the URL's path and query, and the title;
+- the pixels of the viewport, once neither page has painted for 300 ms: a colour difference counts above a
+  threshold in YIQ space, anti-aliasing doesn't (the method of pixelmatch, in GhostPane's own code), changed pixels
+  are grouped into regions, and `mask` selectors given to `compare_open` (a clock, an ad) and a focused field's
+  blinking caret are left out;
+- the outline, paired like a pair's snapshot (the agent's references stay as they are);
+- the step's responses (requests only one page made, and statuses that differ) and the console errors and warnings
+  only one page logged (read in the browser process, which the page can't see).
+
+`compare_check` compares the pages without acting. Both builds should read the same data (the same backend or
+fixtures), or every difference is about the data. GhostPane can't freeze a page's clock or random values (that would
+mean touching the page's main world): mask such elements.
 
 Tabs belong to the agent (MCP client or HTTP session) that opened them: `tabs` lists only the agent's own, another
 agent's tab can't be used, and `network_list` and `network_get` show only the responses of its own tabs. Tabs close

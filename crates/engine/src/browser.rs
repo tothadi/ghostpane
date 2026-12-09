@@ -80,6 +80,53 @@ pub struct PageState {
     pub title: RefCell<String>,
     /// An open popup widget (a `<select>` dropdown), composited into `frame`.
     popup: RefCell<Popup>,
+    /// The page's latest console errors and warnings (compare mode reports them).
+    pub console: RefCell<ConsoleLog>,
+}
+
+/// A console message the page logged (an error or a warning, including uncaught exceptions). CEF reports
+/// them to the browser process (`OnConsoleMessage`), so the page can't tell they are read.
+#[derive(Clone, Debug)]
+pub struct ConsoleMessage {
+    /// Counts up per page; [`ConsoleLog::since`] takes it as a cursor.
+    pub seq: u64,
+    pub error: bool,
+    pub text: String,
+    pub source: String,
+    pub line: i32,
+}
+
+/// The newest [`CONSOLE_MAX`] console errors and warnings of a page.
+#[derive(Default)]
+pub struct ConsoleLog {
+    items: std::collections::VecDeque<ConsoleMessage>,
+    next: u64,
+}
+
+pub const CONSOLE_MAX: usize = 200;
+/// Longer messages are cut (a page can log megabytes).
+const CONSOLE_TEXT_MAX: usize = 2000;
+
+impl ConsoleLog {
+    pub fn push(&mut self, error: bool, text: &str, source: &str, line: i32) {
+        let text: String = text.chars().take(CONSOLE_TEXT_MAX).collect();
+        let source: String = source.chars().take(500).collect();
+        self.items.push_back(ConsoleMessage { seq: self.next, error, text, source, line });
+        self.next += 1;
+        if self.items.len() > CONSOLE_MAX {
+            self.items.pop_front();
+        }
+    }
+
+    /// The cursor for "logged from now on".
+    pub fn next_seq(&self) -> u64 {
+        self.next
+    }
+
+    /// Messages with `seq >= since` that are still kept.
+    pub fn since(&self, since: u64) -> impl Iterator<Item = &ConsoleMessage> {
+        self.items.iter().filter(move |m| m.seq >= since)
+    }
 }
 
 /// Popup widgets (native `<select>` dropdowns, date pickers) paint into a buffer of their own. They
@@ -589,6 +636,25 @@ wrap_display_handler! {
     impl DisplayHandler {
         fn on_title_change(&self, _browser: Option<&mut Browser>, title: Option<&CefString>) {
             *self.page.title.borrow_mut() = title.map(|t| t.to_string()).unwrap_or_default();
+        }
+
+        /// Errors and warnings go into the page's console log. Returning 0 lets the message through (to
+        /// Chromium's log when it is on), like CEF's default.
+        fn on_console_message(
+            &self,
+            _browser: Option<&mut Browser>,
+            level: LogSeverity,
+            message: Option<&CefString>,
+            source: Option<&CefString>,
+            line: c_int,
+        ) -> c_int {
+            let error = level == LogSeverity::ERROR || level == LogSeverity::FATAL;
+            if error || level == LogSeverity::WARNING {
+                let text = message.map(|m| m.to_string()).unwrap_or_default();
+                let source = source.map(|s| s.to_string()).unwrap_or_default();
+                self.page.console.borrow_mut().push(error, &text, &source, line);
+            }
+            0
         }
     }
 }

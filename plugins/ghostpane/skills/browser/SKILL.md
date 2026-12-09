@@ -75,11 +75,15 @@ migrated version), use compare mode instead of two tabs:
 3. A pair's `snapshot` shows both pages in one outline: `~` marks an element that differs (name, value, state),
    `[A only]` and `[B only]` what one page lacks. Its references mean the element in each page. For an element one
    page lacks, add `side: "a"` or `"b"`, or report the difference and decide with the user.
-4. Read each step's result for both pages and the "A and B differ" part (URL path, title). Report every difference
-   you find, with the step it appeared at.
+4. Every step on a pair ends with "A and B differ" (or "no differences"): URL path, title, pixels (regions as
+   x,y w×h), outline (changed, only in A, only in B), responses only one page got or with another status, and
+   console errors only one page logged. Report every difference with the step it appeared at; a screenshot of the
+   pair shows a pixel difference.
+5. `compare_check` compares again without acting, e.g. after `wait_for`.
 
 `goto` on a pair takes a path (`/orders/new`) that each page opens on its own origin. Snapshotting one tab of the
-pair alone makes the pair's references stale; take a pair snapshot again.
+pair alone makes the pair's references stale; take a pair snapshot again. Elements that change by themselves (a
+clock, an ad, a random id) make pixel differences: pass their CSS selectors as `mask` to `compare_open`.
 
 ## When the tools aren't there or don't answer
 

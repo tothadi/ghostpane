@@ -10,6 +10,7 @@ button only B has), starts `ghostpane serve` and checks over MCP:
   - the pair's `snapshot` pairs the outlines: shared lines once, `~` for the renamed link, `[A only]`, `[B only]`;
   - `type` and `click` on a pair reference act in both pages, along the same mouse path (shared input seed);
   - an element only one page has needs `side`; a snapshot of one tab alone makes the pair's references stale;
+  - each step reports how the pages differ: outline, pixels (masks left out), responses and console errors;
   - `goto` with a path stays on each page's origin and reports the titles that differ; `close` closes both.
 """
 
@@ -38,7 +39,7 @@ document.addEventListener('mousemove', e => {
 <h1>Orders</h1>
 <input id="q" aria-label="Search" style="display:block;margin:20px 0">
 <button id="load" onclick="fetch('/data.json?q=' + encodeURIComponent(q.value)).then(r => r.json())
-  .then(d => out.textContent = 'Loaded ' + d.n)">Load data</button>
+  .then(d => out.textContent = 'Loaded ' + d.n); window.extra && extra()">Load data</button>
 <div id="out"></div>
 {extra}
 <p><a href="/other">Other</a></p>
@@ -46,21 +47,35 @@ document.addEventListener('mousemove', e => {
 
 VERSIONS = {
     "A": {"docs": "Docs", "extra": "<p>Beta</p>"},
-    "B": {"docs": "Documentation", "extra": "<button>Export</button>"},
+    # B also asks for a response that fails, and logs an error.
+    "B": {"docs": "Documentation", "extra": "<button>Export</button>"
+          "<script>function extra() { fetch('/missing.json'); console.error('boom'); }</script>"},
 }
+
+# The other page differs only in its title and in a canvas of a random colour (masked, like a clock or an ad).
+OTHER = """<!doctype html><title>Other {version}</title><p>Other page</p>
+<canvas class="clock" width="120" height="30"></canvas>
+<script>
+const c = document.querySelector('canvas').getContext('2d');
+c.fillStyle = '#' + Math.floor(Math.random() * 0xffffff).toString(16).padStart(6, '0');
+c.fillRect(0, 0, 120, 30);
+</script>"""
 
 
 def serve(version: str) -> int:
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
+            status = 200
             if self.path.startswith("/data.json"):
                 body, kind = json.dumps({"n": 3}).encode(), "application/json"
+            elif self.path == "/missing.json":
+                status, body, kind = 500, json.dumps({"error": "missing"}).encode(), "application/json"
             elif self.path == "/other":
-                body, kind = f"<!doctype html><title>Other {version}</title><p>Other page".encode(), "text/html"
+                body, kind = OTHER.replace("{version}", version).encode(), "text/html"
             else:
                 body, kind = PAGE.replace("{docs}", VERSIONS[version]["docs"]).replace(
                     "{extra}", VERSIONS[version]["extra"]).encode(), "text/html"
-            self.send_response(200)
+            self.send_response(status)
             self.send_header("Content-Type", kind)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
@@ -85,10 +100,16 @@ server = Server(BINARY, [], tempfile.mkdtemp(prefix="ghostpane-compare-"))
 try:
     s = Session(server)
     opened = ok(s.tool("compare_open", url_a=f"http://127.0.0.1:{port_a}/", url_b=f"http://127.0.0.1:{port_b}/",
-                       reason="Open both builds"))
+                       mask=[".clock"], reason="Open both builds"))
     pair = int(re.search(r"pair (\d+): page A is tab (\d+), page B is tab (\d+)", opened).group(1))
     tab_a, tab_b = map(int, re.search(r"page A is tab (\d+), page B is tab (\d+)", opened).groups())
-    assert "== page A" in opened and "== page B" in opened and "same URL path and title" in opened, opened
+    assert "== page A" in opened and "== page B" in opened, opened
+    # The pages differ in a link's name and in what only one of them has: in the outline and in the pixels.
+    assert "== A and B differ ==" in opened, opened
+    differ = opened.split("== A and B differ ==")[1]
+    assert "url:" not in differ and "title:" not in differ, differ
+    assert "outline: 1 changed, 2 only in A, 1 only in B" in differ, differ
+    assert re.search(r"pixels: [0-9.]+% of the viewport differs, in \d+ regions?", differ), differ
     print(f"pair {pair}: tabs {tab_a} and {tab_b}")
 
     motion = ok(s.tool("eval", pair=pair, expression="matchMedia('(prefers-reduced-motion: reduce)').matches"))
@@ -108,6 +129,9 @@ try:
     ok(s.tool("type", pair=pair, ref=field, text="Messi 10", reason="Search in both"))
     clicked = ok(s.tool("click", pair=pair, ref=load, reason="Load in both"))
     assert clicked.count("data.json?q=Messi%2010") == 2, clicked
+    # B's extra request failed and it logged an error: the step's differences say so.
+    assert "only in B: GET /missing.json 500" in clicked, clicked
+    assert "B error: boom" in clicked, clicked
     loaded = ok(s.tool("wait_for", pair=pair, text="Loaded 3"))
     assert loaded.count("found") == 2, loaded
 
@@ -131,6 +155,10 @@ try:
     went = ok(s.tool("goto", pair=pair, url="/other", reason="Go to the other page"))
     assert f"127.0.0.1:{port_a}/other" in went and f"127.0.0.1:{port_b}/other" in went, went
     assert 'title: A "Other A" | B "Other B"' in went, went
+    # The canvas of a random colour is masked; nothing else differs on the other page.
+    checked = ok(s.tool("compare_check", pair=pair))
+    assert 'title: A "Other A" | B "Other B"' in checked and "pixels:" not in checked, checked
+    assert "outline:" not in checked and "responses:" not in checked and "console:" not in checked, checked
     motion = ok(s.tool("eval", pair=pair, expression="matchMedia('(prefers-reduced-motion: reduce)').matches"))
     assert motion.count("true") == 2, f"reduced motion after a navigation: {motion}"
 

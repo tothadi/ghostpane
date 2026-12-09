@@ -120,6 +120,12 @@ and the CEF update workflow. Next: M5 (Windows), after the homelab RAM upgrade.
   snapshot of one tab alone makes them stale. Both tabs share one profile by default, and the network store is per
   profile: an action's result lists only its own tab's responses (`NetList { own: true }`). Pages see coalesced
   mouse moves (one per frame), so the same path shows as slightly different event lists in two tabs.
+  After each pair step `Ghostpane::pair_differences` compares the pages: pixels (`core::pixeldiff`, pixelmatch's
+  method in our code, CSS-pixel RGBA over the bridge as base64, diffed in `spawn_blocking`, after both frames stood
+  still 300 ms, at most 3 s), the outline (`Runtime::outline`: a snapshot that keeps the tab's references), the
+  step's own responses and the console. Console errors and warnings come from `DisplayHandler::on_console_message`
+  (browser side, `PageState::console`, the newest 200), never `Runtime.enable`. A blinking caret is a thin region
+  in a focused field: dropped.
 * MCP actions on one tab take turns (a per-tab lock in the server): agents send tool calls in parallel, and a click
   measured while an earlier click is still closing a dialog lands on the dialog.
 * Tab ownership (`crates/mcp/src/host.rs`): every MCP client (the stdio connection, each HTTP session) has its own
