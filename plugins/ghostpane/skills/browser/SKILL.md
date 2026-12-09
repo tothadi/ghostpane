@@ -64,6 +64,29 @@ you to do something.
 - `open` takes a `profile` for separate cookies and storage (e.g. a second account on the same site). The default
   profile is shared with the other agents on this machine.
 
+## Comparing two versions of a UI
+
+When the user wants to know whether two builds behave alike (before and after an upgrade, an old page and its
+migrated version), use compare mode instead of two tabs:
+
+1. `compare_open` with `url_a` and `url_b` (e.g. two dev servers on different ports). It returns a pair id.
+2. Give `pair` instead of `tab` to `snapshot`, `click`, `type`, `press`, `scroll`, `goto`, `wait_for`, `screenshot`,
+   `eval` and `close`: the step runs in both pages at once, with the same mouse path and timing.
+3. A pair's `snapshot` shows both pages in one outline: `~` marks an element that differs (name, value, state),
+   `[A only]` and `[B only]` what one page lacks. Its references mean the element in each page. For an element one
+   page lacks, add `side: "a"` or `"b"`, or report the difference and decide with the user.
+4. Every step on a pair ends with "A and B differ" (or "no differences"): URL path, title, pixels (regions as
+   x,y w×h), outline (changed, only in A, only in B), responses only one page got or with another status, and
+   console errors only one page logged. Report every difference with the step it appeared at; a screenshot of the
+   pair shows a pixel difference.
+5. `compare_check` compares again without acting, e.g. after `wait_for`.
+6. At the end, `compare_report` writes the report (also after `close`) and tells where `report.html` is: give the
+   user that path with your summary.
+
+`goto` on a pair takes a path (`/orders/new`) that each page opens on its own origin. Snapshotting one tab of the
+pair alone makes the pair's references stale; take a pair snapshot again. Elements that change by themselves (a
+clock, an ad, a random id) make pixel differences: pass their CSS selectors as `mask` to `compare_open`.
+
 ## When the tools aren't there or don't answer
 
 The plugin starts `ghostpane mcp --shared`, which connects to the GhostPane service on this machine. If the tools

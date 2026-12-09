@@ -13,3 +13,4 @@ axum = { version = "0.8", features = ["ws"] }
 tokio = { version = "1.54", features = ["rt", "sync", "time", "macros"] }
 serde_json.workspace = true
 jpeg-encoder = "0.7"
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }

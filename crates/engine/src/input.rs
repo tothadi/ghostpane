@@ -86,6 +86,12 @@ impl Scheduler {
         self.queue.is_empty()
     }
 
+    /// Restarts the random source (mouse paths, timing) from `seed`: two schedulers with the same seed
+    /// and the same actions move and type alike (compare mode drives two tabs this way).
+    pub fn set_seed(&mut self, seed: u64) {
+        self.rng = seed | 1;
+    }
+
     /// Steps whose time has come, in order.
     pub fn due(&mut self, now: Instant) -> Vec<Step> {
         let mut out = Vec::new();

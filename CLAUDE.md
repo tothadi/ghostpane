@@ -3,7 +3,7 @@
 GhostPane: an agent-first web browser in Rust, Chromium embedded via CEF, headless by default with a live view and
 user takeover on demand. **Read [README.md](README.md) first**: goals, architecture, roadmap.
 
-Status (2026-12-07): M4 done. `ghostpane mcp` serves the browser tools to agents over stdio on macOS arm64 and Linux
+Status (2026-12-09): M4 done, compare mode (0.3) done. `ghostpane mcp` serves the browser tools to agents over stdio on macOS arm64 and Linux
 x86_64 (also without a display): sessions per profile, tabs, snapshots with references, human-like host input,
 network store, isolated-world eval; end-to-end run in `examples/sofascore/`. M0 benchmark and fingerprint results are
 in `bench/`; Windows is moved to M5. M2 (window UI): native `<select>` popups, an overlay with the agent's pointer,
@@ -12,7 +12,9 @@ and the `handoff` tool. M3: MCP over HTTP (`ghostpane serve`), the remote viewer
 display, webhook notifications, recording and replay (`--record DIR`), domain rules with approval and a request log.
 M4: CI on macOS and Linux, releases on merge to main (Homebrew cask and formula, `.deb`, tarball; AUR prepared),
 tabs per agent with an idle timeout, the local service (`ghostpane service`, `mcp --shared`), the Claude Code plugin
-and the CEF update workflow. Next: M5 (Windows), after the homelab RAM upgrade.
+and the CEF update workflow. Compare mode (#42): pairs of tabs, paired snapshots, differences per step, the report,
+the side-by-side window and viewer; example in `examples/compare/`. Next: M5 (Windows), after the homelab RAM
+upgrade.
 
 ## Working with developers
 
@@ -112,6 +114,24 @@ and the CEF update workflow. Next: M5 (Windows), after the homelab RAM upgrade.
 * macOS kills (SIGKILL, exit 137, no output) every new launch of a binary that was overwritten in place while an
   older copy still runs, e.g. an agent's MCP server. The bundler therefore deletes the old `.app` first; after a
   rebuild, reconnect running MCP clients (`/mcp` in Claude Code).
+* Compare mode (`compare_open`, `crates/core/src/compare.rs`, `Runtime::open_pair`): a pair is two tabs with one
+  input seed (`Scheduler::set_seed`) and reduced motion (`Emulation.setEmulatedMedia`, pair tabs only; it survives
+  navigations). Tools take `On` (`tab`, or `pair` with an optional `side`); `Ghostpane::run` acts in both tabs with
+  `tokio::join!`. A pair snapshot pairs the outlines with a patience diff (unique lines anchor, LCS below 4 M cells,
+  same roles in a stretch pair up as changed); pair references are checked against the tabs' snapshot counts, so a
+  snapshot of one tab alone makes them stale. Both tabs share one profile by default, and the network store is per
+  profile: an action's result lists only its own tab's responses (`NetList { own: true }`). Pages see coalesced
+  mouse moves (one per frame), so the same path shows as slightly different event lists in two tabs.
+  After each pair step `Ghostpane::pair_differences` compares the pages: pixels (`core::pixeldiff`, pixelmatch's
+  method in our code, CSS-pixel RGBA over the bridge as base64, diffed in `spawn_blocking`, after both frames stood
+  still 300 ms, at most 3 s), the outline (`Runtime::outline`: a snapshot that keeps the tab's references), the
+  step's own responses and the console. Console errors and warnings come from `DisplayHandler::on_console_message`
+  (browser side, `PageState::console`, the newest 200), never `Runtime.enable`. A blinking caret is a thin region
+  in a focused field: dropped. Each compared step goes into the client's `PairState` (`report::StepRecord`, the first
+  500) and its images into the report directory right away (A and B JPEG, the diff PNG with framed regions);
+  `compare_report` writes `report.html` (`crates/mcp/src/report.rs`: escaped page text, links only to its own file
+  names) and `report.json`. The directory comes from the host (`Request::CompareRoot`): the recording's `compare/`,
+  else `compare-reports/` beside the profiles directory, pruned to the newest 50.
 * MCP actions on one tab take turns (a per-tab lock in the server): agents send tool calls in parallel, and a click
   measured while an earlier click is still closing a dialog lands on the dialog.
 * Tab ownership (`crates/mcp/src/host.rs`): every MCP client (the stdio connection, each HTTP session) has its own
@@ -198,7 +218,11 @@ and the CEF update workflow. Next: M5 (Windows), after the homelab RAM upgrade.
   `TexturesDelta` is applied: clear it after uploading, or the process panics.
 * Window layout: tab strip on top (`TOP_BAR`), timeline on the right (`TIMELINE_WIDTH`), the page in the rest
   (`View::page_rect`, CSS pixels). The tab's viewport follows the page rectangle, not the window, and the user's
-  mouse is mapped into it; events go to egui first and reach the page only when they are over it.
+  mouse is mapped into it; events go to egui first and reach the page only when they are over it. A tab of a pair
+  shows the pair: `View::slots` puts page A and B side by side under their labels, each scaled down to fit; their
+  viewports are never fitted to the window (both must stay alike), so the user's mouse is mapped through the slot's
+  scale (`WindowHost::page_point`), and keys go to the page last clicked. The last step's `PairDiff` regions are
+  framed over both pages (the "Differences" switch), and timeline entries carry `Action::differs`.
 * The timeline lives in core (`Runtime::begin_action` / `end_action`); the MCP server opens one entry per tool call
   (`Ghostpane::begin` / `end`), and references are named from the last snapshot (`Runtime::ref_label`).
 * Event loop (`crates/cli/src/driver.rs`): with a display, winit runs the loop (`run_app_on_demand`) and wakes the
@@ -232,7 +256,12 @@ and the CEF update workflow. Next: M5 (Windows), after the homelab RAM upgrade.
 * Remote viewer (`crates/viewer`): `/view` is one embedded page (`view.html`, no build step), `/view/ws` streams
   JSON state, the timeline and JPEG frames. The main thread only publishes (`Publisher::publish`, copies into
   `tokio::watch` channels, nothing while nobody watches, frames at most every 90 ms); scaling and JPEG encoding run on
-  the server thread. Overlay and timeline are drawn by the page from the same data as the native window.
+  the server thread. Overlay and timeline are drawn by the page from the same data as the native window. A binary
+  message is the frame's tab id (4 bytes, big-endian) and the JPEG; a pair sends both pages (two frame channels),
+  and the state has `pages` (tab, side, URL, marks, viewport) and `pair` (the last step's differences). Each viewer's
+  input is read in a task of its own (`socket.split()`): in one `select!` loop the user's clicks waited behind frame
+  encoding and sending, and a click or `hand_back` arrived hundreds of milliseconds late (seen with a pair in a
+  debug build).
 * Viewer input: the page sends pointer, wheel, key and text events (CSS pixels of the tab) over the WebSocket; the
   main thread takes them from `Publisher::events` and applies them like the window's input (`send_user_step`,
   `user_takes_control`). Touch: a tap clicks, a drag scrolls. Wheel `dy` arrives in browser terms (down positive) and
@@ -325,7 +354,8 @@ that window (`screencapture -l <window id>`), never the whole screen (the develo
   `bench/local/viewer_handoff.py` tests a handoff through the remote viewer and the webhook, and
   `bench/local/domain_rules.py` the domain rules, approval and request log, `bench/local/tab_ownership.py` that
   tabs close with their HTTP session and after the idle timeout, `bench/local/shared_service.py` the `mcp --shared`
-  bridge (run them headless). `bench/local/window_occluded.py` checks that a hidden window doesn't keep the page's
+  bridge, `bench/local/compare.py` compare mode (a pair on two local servers with different pages; run them
+  headless). `bench/local/window_occluded.py` checks that a hidden window doesn't keep the page's
   frames (macOS with a display; run it after changes to the window). `bench/local/memory_guard.py` checks the
   memory limit's exit, message, webhook and that no helper outlives it.
 * `bench/perf/soak.py` runs GhostPane under steady load per scenario (idle, animated page, shown and covered window,

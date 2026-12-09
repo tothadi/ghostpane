@@ -36,16 +36,23 @@
   #handback:hover, .primary:hover { background: #34c993; color: #000; }
   .quiet { background: var(--raised); color: var(--primary); }
   #question { color: var(--primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 40%; }
-  #stage { outline: none; }
-  #overlay { touch-action: none; cursor: default; }
+  .stage { outline: none; position: relative; }
+  .overlay { touch-action: none; cursor: default; }
   #toggle.on { background: var(--raised); color: var(--primary); }
   #recordings { color: var(--secondary); text-decoration: none; padding: 4px 10px; border-radius: 6px; white-space: nowrap; }
   #recordings:hover { background: var(--raised); color: var(--primary); }
   main { position: relative; overflow: hidden; display: flex; align-items: flex-start; justify-content: center;
     background: #0f1114; }
-  #stage { position: relative; }
-  #frame, #overlay { position: absolute; left: 0; top: 0; width: 100%; height: 100%; }
-  #frame { background: #fff; }
+  #pages { display: flex; gap: 8px; align-items: flex-start; }
+  .label { height: 24px; line-height: 24px; padding: 0 6px; color: var(--secondary); font-size: 12px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .frame, .overlay { position: absolute; left: 0; top: 0; width: 100%; height: 100%; }
+  .frame { background: #fff; }
+  #pairstatus { font-size: 12px; white-space: nowrap; margin-right: 4px; }
+  #pairstatus.differs, .differs { color: #e11d48; }
+  #pairstatus.match { color: var(--accent); }
+  #diffs.on { background: var(--raised); color: var(--primary); }
+  .match { color: var(--muted); }
   #empty { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); }
   aside { border-left: 1px solid var(--hairline); padding: 12px; overflow: hidden auto; min-width: 0; }
   body.no-timeline aside { display: none; }
@@ -58,6 +65,7 @@
   .title { overflow-wrap: anywhere; }
   .meta { font: 11px/1.5 var(--mono); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .err { font-size: 11px; color: var(--error); overflow-wrap: anywhere; }
+  .row .differs, .row .match { font-size: 11px; }
   @media (max-width: 900px) {
     body { grid-template-columns: 1fr; grid-template-rows: 36px auto 1fr; }
     body.no-timeline { grid-template-columns: 1fr; }
@@ -75,11 +83,13 @@
   <button id="deny" class="quiet" hidden>Deny</button>
   <span id="control"></span>
   <button id="handback" hidden>Hand back to agent</button>
+  <span id="pairstatus" hidden></span>
+  <button id="diffs" class="on" hidden title="Frame the regions where the pages differed after the last step">Differences</button>
   <a id="recordings" href="/recordings">Recordings</a>
   <button id="toggle" class="on">Timeline</button>
 </header>
 <main>
-  <div id="stage" tabindex="0"><img id="frame" alt=""><canvas id="overlay"></canvas></div>
+  <div id="pages"></div>
   <div id="empty">Waiting for the session</div>
 </main>
 <aside><h2>Timeline</h2><div id="timeline"></div></aside>
@@ -95,10 +105,14 @@ const token = sessionStorage.getItem("ghostpane-token");
 
 const $ = (id) => document.getElementById(id);
 const ACCENT = "#10b981";
-let state = { tabs: [], shown: null, marks: null, viewport: null, control: { user: false } };
+let state = { tabs: [], shown: null, marks: null, viewport: null, control: { user: false }, pages: [], pair: null };
 let marksAt = performance.now();
 let socket = null;
-let lastUrl = null;
+// The pages on screen, by tab: one, or a pair's A and B side by side.
+const pageEls = new Map();
+// Where the user's keys go: the page they last pressed on (page A of a pair until then).
+let keyTab = null;
+let showDiffs = true;
 
 function connect() {
   const scheme = location.protocol === "https:" ? "wss" : "ws";
@@ -118,11 +132,20 @@ function connect() {
   };
 }
 
-function showFrame(blob) {
-  const url = URL.createObjectURL(blob);
-  const img = $("frame");
-  img.onload = () => { if (lastUrl) URL.revokeObjectURL(lastUrl); lastUrl = url; layout(); };
-  img.src = url;
+// The pages the state shows (older servers send only `shown`, `marks` and `viewport`).
+function pages() {
+  if (state.pages && state.pages.length) return state.pages;
+  return state.shown ? [{ tab: state.shown, side: null, marks: state.marks, viewport: state.viewport }] : [];
+}
+
+// A frame: its tab in 4 bytes (big-endian), then the JPEG.
+async function showFrame(blob) {
+  const tab = new DataView(await blob.slice(0, 4).arrayBuffer()).getUint32(0);
+  const el = pageEls.get(tab);
+  if (!el) return;
+  const url = URL.createObjectURL(blob.slice(4, blob.size, "image/jpeg"));
+  el.img.onload = () => { if (el.lastUrl) URL.revokeObjectURL(el.lastUrl); el.lastUrl = url; layout(); };
+  el.img.src = url;
   $("empty").hidden = true;
 }
 
@@ -130,11 +153,52 @@ function send(message) {
   if (socket && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
 }
 
+// Creates or drops page elements so they match the state's pages, in order.
+function syncPages() {
+  const wanted = pages();
+  const tabs = wanted.map((p) => p.tab);
+  for (const [tab, el] of pageEls) {
+    if (!tabs.includes(tab)) { el.root.remove(); if (el.lastUrl) URL.revokeObjectURL(el.lastUrl); pageEls.delete(tab); }
+  }
+  const container = $("pages");
+  wanted.forEach((p, i) => {
+    let el = pageEls.get(p.tab);
+    if (!el) el = makePage(p.tab);
+    el.page = p;
+    el.label.hidden = !p.side;
+    el.label.textContent = p.side ? `${p.side} · ${p.url || ""}` : "";
+    el.label.title = p.url || "";
+    if (container.children[i] !== el.root) container.insertBefore(el.root, container.children[i] || null);
+  });
+}
+
+function makePage(tab) {
+  const root = document.createElement("div");
+  root.className = "page";
+  const label = document.createElement("div");
+  label.className = "label";
+  const stage = document.createElement("div");
+  stage.className = "stage";
+  stage.tabIndex = 0;
+  const img = document.createElement("img");
+  img.className = "frame";
+  img.alt = "";
+  const canvas = document.createElement("canvas");
+  canvas.className = "overlay";
+  stage.append(img, canvas);
+  root.append(label, stage);
+  const el = { tab, root, label, stage, img, canvas, lastUrl: null, page: null, k: 1 };
+  pageEls.set(tab, el);
+  listen(el);
+  return el;
+}
+
 function renderState() {
   const tabs = $("tabs");
+  const shownTabs = pages().map((p) => p.tab);
   tabs.replaceChildren(...state.tabs.map((t) => {
     const b = document.createElement("button");
-    b.className = "tab" + (t.id === state.shown ? " shown" : "");
+    b.className = "tab" + (shownTabs.includes(t.id) ? " shown" : "");
     b.textContent = t.title || t.url || `Tab ${t.id}`;
     b.title = t.url;
     b.onclick = () => send({ type: "show_tab", tab: t.id });
@@ -157,6 +221,16 @@ function renderState() {
     control.textContent = "";
   }
   $("handback").hidden = !c.user || !!q;
+  // A pair: whether its last step left A and B different, and the switch for framing where.
+  const pair = state.pair;
+  $("pairstatus").hidden = !pair || !pair.compared;
+  $("diffs").hidden = !pair;
+  if (pair && pair.compared) {
+    $("pairstatus").className = pair.differs ? "differs" : "match";
+    $("pairstatus").textContent = pair.differs ? "A and B differ" : "A and B match";
+    $("pairstatus").title = (pair.lines || []).join("\n");
+  }
+  syncPages();
   if (!state.shown) $("empty").hidden = false;
   layout();
 }
@@ -184,6 +258,12 @@ function renderTimeline(actions) {
     meta.textContent = `${new Date(a.at).toLocaleTimeString([], { hour12: false })}  ${tab}${a.reason ? what : ""}`;
     meta.title = what;
     body.append(title, meta);
+    if (a.differs === true || a.differs === false) {
+      const d = document.createElement("div");
+      d.className = a.differs ? "differs" : "match";
+      d.textContent = a.differs ? "A and B differ" : "A and B match";
+      body.append(d);
+    }
     if (a.error) {
       const err = document.createElement("div");
       err.className = "err";
@@ -196,35 +276,54 @@ function renderTimeline(actions) {
   if (atBottom) list.parentElement.scrollTop = list.parentElement.scrollHeight;
 }
 
-// The page keeps its CSS size; the stage scales it down to fit, never up.
+// The pages keep their CSS size; they are scaled down to fit side by side, never up.
 function layout() {
-  const vp = state.viewport;
-  const img = $("frame");
-  const w = vp ? vp[0] : img.naturalWidth, h = vp ? vp[1] : img.naturalHeight;
-  if (!w || !h) return;
+  const shown = pages();
+  if (!shown.length) return;
   const main = document.querySelector("main");
-  const k = Math.min(1, main.clientWidth / w, main.clientHeight / h);
-  const stage = $("stage");
-  stage.style.width = `${w * k}px`;
-  stage.style.height = `${h * k}px`;
-  const canvas = $("overlay");
+  const pair = shown.length > 1;
+  const gap = 8, label = pair ? 24 : 0;
+  const sizes = shown.map((p) => {
+    const el = pageEls.get(p.tab);
+    const vp = p.viewport;
+    return vp ? vp : el && el.img.naturalWidth ? [el.img.naturalWidth, el.img.naturalHeight] : null;
+  });
+  if (sizes.some((s) => !s)) return;
+  const width = (main.clientWidth - gap * (shown.length - 1)) / shown.length;
+  const k = Math.min(1, ...sizes.map(([w, h]) => Math.min(width / w, (main.clientHeight - label) / h)));
   const dpr = window.devicePixelRatio || 1;
-  canvas.width = Math.round(w * k * dpr);
-  canvas.height = Math.round(h * k * dpr);
-  canvas.dataset.scale = k * dpr;
+  shown.forEach((p, i) => {
+    const el = pageEls.get(p.tab);
+    if (!el) return;
+    const [w, h] = sizes[i];
+    el.k = k;
+    el.stage.style.width = `${w * k}px`;
+    el.stage.style.height = `${h * k}px`;
+    el.label.style.width = `${w * k}px`;
+    el.canvas.width = Math.round(w * k * dpr);
+    el.canvas.height = Math.round(h * k * dpr);
+    el.canvas.dataset.scale = k * dpr;
+  });
 }
 window.addEventListener("resize", layout);
 
-// The agent's marks, like the native window: pointer, click ripples, target box.
+// The agent's marks on each page, like the native window: pointer, click ripples, target box; on a pair, frames
+// around the regions where the last step's pixels differed.
 function drawMarks(now) {
-  const canvas = $("overlay");
-  const ctx = canvas.getContext("2d");
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
-  const m = state.marks;
-  if (m) {
+  for (const el of pageEls.values()) {
+    const canvas = el.canvas;
+    const ctx = canvas.getContext("2d");
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
     const s = Number(canvas.dataset.scale || 1);
     ctx.setTransform(s, 0, 0, s, 0, 0);
+    const pair = state.pair;
+    if (pair && pair.differs && showDiffs) {
+      ctx.strokeStyle = "#e11d48"; ctx.lineWidth = 2 / Math.max(el.k, 0.25);
+      for (const [x, y, w, h] of pair.regions || []) { roundRect(ctx, x - 2, y - 2, w + 4, h + 4, 3); ctx.stroke(); }
+    }
+    const m = el.page && el.page.marks;
+    if (!m) continue;
     const since = now - marksAt;
     if (m.target) {
       const [age, x, y, w, h] = m.target;
@@ -273,70 +372,72 @@ function pointer(ctx, x, y) {
   ctx.strokeStyle = "#fff"; ctx.lineWidth = 1.4; ctx.stroke();
 }
 
-// The user's own input on the page: mouse, touch (a tap clicks, a drag scrolls), wheel and keys. Clicking,
-// scrolling or typing takes control from the agent.
-const overlay = $("overlay");
-function pagePoint(e) {
-  const r = overlay.getBoundingClientRect();
-  const k = state.viewport ? r.width / state.viewport[0] : 1;
-  return { x: (e.clientX - r.left) / k, y: (e.clientY - r.top) / k };
-}
-function sendPointer(kind, p) { send({ type: "pointer", kind, tab: state.shown, x: p.x, y: p.y }); }
-let lastMove = 0, touch = null;
-overlay.addEventListener("pointerdown", (e) => {
-  if (!state.shown) return;
-  e.preventDefault();
-  $("stage").focus();
-  overlay.setPointerCapture(e.pointerId);
-  const p = pagePoint(e);
-  if (e.pointerType === "touch") { touch = { start: p, last: p, dragging: false }; return; }
-  if (e.button !== 0) return;
-  sendPointer("move", p);
-  sendPointer("down", p);
-});
-overlay.addEventListener("pointermove", (e) => {
-  if (!state.shown) return;
-  const p = pagePoint(e);
-  if (touch) {
-    if (!touch.dragging && Math.hypot(p.x - touch.start.x, p.y - touch.start.y) > 8) touch.dragging = true;
-    if (touch.dragging) {
-      send({ type: "wheel", tab: state.shown, x: touch.start.x, y: touch.start.y, dx: touch.last.x - p.x, dy: touch.last.y - p.y });
-      touch.last = p;
+// The user's own input on a page: mouse, touch (a tap clicks, a drag scrolls), wheel and keys. Clicking,
+// scrolling or typing takes control from the agent. Each page sends to its own tab.
+function listen(el) {
+  const overlay = el.canvas;
+  const pagePoint = (e) => {
+    const r = overlay.getBoundingClientRect();
+    return { x: (e.clientX - r.left) / el.k, y: (e.clientY - r.top) / el.k };
+  };
+  const sendPointer = (kind, p) => send({ type: "pointer", kind, tab: el.tab, x: p.x, y: p.y });
+  let lastMove = 0, touch = null;
+  overlay.addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    el.stage.focus();
+    keyTab = el.tab;
+    overlay.setPointerCapture(e.pointerId);
+    const p = pagePoint(e);
+    if (e.pointerType === "touch") { touch = { start: p, last: p, dragging: false }; return; }
+    if (e.button !== 0) return;
+    sendPointer("move", p);
+    sendPointer("down", p);
+  });
+  overlay.addEventListener("pointermove", (e) => {
+    const p = pagePoint(e);
+    if (touch) {
+      if (!touch.dragging && Math.hypot(p.x - touch.start.x, p.y - touch.start.y) > 8) touch.dragging = true;
+      if (touch.dragging) {
+        send({ type: "wheel", tab: el.tab, x: touch.start.x, y: touch.start.y, dx: touch.last.x - p.x, dy: touch.last.y - p.y });
+        touch.last = p;
+      }
+      return;
     }
-    return;
-  }
-  const now = performance.now();
-  if (now - lastMove < 30) return;
-  lastMove = now;
-  sendPointer("move", p);
-});
-overlay.addEventListener("pointerup", (e) => {
-  if (!state.shown) return;
-  const p = pagePoint(e);
-  if (touch) {
-    if (!touch.dragging) { sendPointer("move", touch.start); sendPointer("down", touch.start); sendPointer("up", touch.start); }
-    touch = null;
-    return;
-  }
-  if (e.button === 0) sendPointer("up", p);
-});
-overlay.addEventListener("wheel", (e) => {
-  if (!state.shown) return;
-  e.preventDefault();
-  const k = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? 800 : 1;
-  const p = pagePoint(e);
-  send({ type: "wheel", tab: state.shown, x: p.x, y: p.y, dx: e.deltaX * k, dy: e.deltaY * k });
-}, { passive: false });
+    const now = performance.now();
+    if (now - lastMove < 30) return;
+    lastMove = now;
+    sendPointer("move", p);
+  });
+  overlay.addEventListener("pointerup", (e) => {
+    const p = pagePoint(e);
+    if (touch) {
+      if (!touch.dragging) { sendPointer("move", touch.start); sendPointer("down", touch.start); sendPointer("up", touch.start); }
+      touch = null;
+      return;
+    }
+    if (e.button === 0) sendPointer("up", p);
+  });
+  overlay.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    const k = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? 800 : 1;
+    const p = pagePoint(e);
+    send({ type: "wheel", tab: el.tab, x: p.x, y: p.y, dx: e.deltaX * k / el.k, dy: e.deltaY * k / el.k });
+  }, { passive: false });
+  el.stage.addEventListener("keydown", onKey);
+}
+
 const NAMED = { Enter: "enter", Tab: "tab", Backspace: "backspace", Escape: "escape",
   ArrowLeft: "left", ArrowRight: "right", ArrowUp: "up", ArrowDown: "down" };
-$("stage").addEventListener("keydown", (e) => {
+function onKey(e) {
   // Shortcuts (copy, reload, ...) stay with the browser.
-  if (!state.shown || e.metaKey || e.ctrlKey || e.altKey) return;
-  if (NAMED[e.key]) send({ type: "key", tab: state.shown, key: NAMED[e.key] });
-  else if (e.key.length === 1) send({ type: "text", tab: state.shown, text: e.key });
+  const shown = pages().map((p) => p.tab);
+  const tab = shown.includes(keyTab) ? keyTab : shown[0];
+  if (!tab || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (NAMED[e.key]) send({ type: "key", tab, key: NAMED[e.key] });
+  else if (e.key.length === 1) send({ type: "text", tab, text: e.key });
   else return;
   e.preventDefault();
-});
+}
 $("handback").onclick = () => send({ type: "hand_back" });
 const answer = (allow, always) => {
   const q = (state.questions || [])[0];
@@ -345,6 +446,7 @@ const answer = (allow, always) => {
 $("allow").onclick = () => answer(true, false);
 $("always").onclick = () => answer(true, true);
 $("deny").onclick = () => answer(false, false);
+$("diffs").onclick = () => { showDiffs = !showDiffs; $("diffs").classList.toggle("on", showDiffs); };
 
 $("toggle").onclick = () => {
   document.body.classList.toggle("no-timeline");

@@ -43,6 +43,8 @@ pub struct Host {
     /// Tabs closed for being idle (the newest [`CLOSED_IDLE_MAX`]; tab ids only grow).
     closed_idle: BTreeSet<TabId>,
     last_idle_check: Instant,
+    /// Where compare reports go, and whether GhostPane prunes old ones there (not in a recording).
+    compare_root: Option<(std::path::PathBuf, bool)>,
 }
 
 impl Host {
@@ -60,11 +62,17 @@ impl Host {
             idle_timeout,
             closed_idle: BTreeSet::new(),
             last_idle_check: Instant::now(),
+            compare_root: None,
         };
         if let Err(e) = host.session(None) {
             eprintln!("cannot open profile {default_profile}: {e}");
         }
         host
+    }
+
+    /// Compare reports go into `dir`; with `prune`, only the newest are kept there.
+    pub fn set_compare_root(&mut self, dir: std::path::PathBuf, prune: bool) {
+        self.compare_root = Some((dir, prune));
     }
 
     /// Advances the runtime and collects finished operations; call after every engine round.
@@ -98,6 +106,18 @@ impl Host {
                 self.used.insert(tab, Instant::now());
             }
         }
+        // A pair is its tabs' owner's; `PairOpen` takes two of the client's own tabs.
+        if let Some(pair) = request.pair()
+            && let Ok(p) = self.runtime.pair(pair)
+            && (self.foreign(client, Some(p.a)) || self.foreign(client, Some(p.b)))
+        {
+            return Handled::Reply(Err(format!("pair {pair} belongs to another agent")));
+        }
+        if let Request::PairOpen { a, b } = &request
+            && let Some(tab) = [*a, *b].into_iter().find(|t| self.foreign(client, Some(*t)))
+        {
+            return Handled::Reply(Err(format!("tab {tab} belongs to another agent; open a tab of your own")));
+        }
         if let Request::PollOp { op } = &request
             && self.op_owners.get(op).is_some_and(|(c, _)| *c != client)
         {
@@ -124,7 +144,9 @@ impl Host {
                     Request::StartSnapshot { tab }
                     | Request::StartClickRef { tab, .. }
                     | Request::StartTypeRef { tab, .. }
-                    | Request::StartEval { tab, .. } => Some(*tab),
+                    | Request::StartEval { tab, .. }
+                    | Request::StartReduceMotion { tab }
+                    | Request::StartOutline { tab } => Some(*tab),
                     _ => None,
                 };
                 let polled = match &other {
@@ -275,15 +297,21 @@ impl Host {
                     "input_idle": rt.input_idle(tab)?,
                     "load_settled": rt.load_settled(tab, since)?,
                     "net_count": net_count,
+                    "frame_seq": rt.frame_seq(tab)?,
+                    "console_next": rt.console_since(tab, u64::MAX)?.1,
                 }))
             }
-            Request::NetList { tab, since, url_contains, limit } => {
+            Request::NetList { tab, since, url_contains, limit, own } => {
                 let session = self.session_of(tab)?;
                 let net = self.runtime.net(session)?.lock().unwrap();
-                let items: Vec<Value> = net
-                    .since(since)
-                    .filter(|c| self.owners.get(&c.tab).is_none_or(|owner| *owner == client))
-                    .filter(|c| url_contains.as_ref().is_none_or(|f| c.url.contains(f.as_str())))
+                let matching = || {
+                    net.since(since)
+                        .filter(|c| self.owners.get(&c.tab).is_none_or(|owner| *owner == client))
+                        .filter(|c| !own || c.tab == tab)
+                        .filter(|c| url_contains.as_ref().is_none_or(|f| c.url.contains(f.as_str())))
+                };
+                let matched = matching().count();
+                let items: Vec<Value> = matching()
                     .take(limit)
                     .map(|c| {
                         json!({
@@ -294,7 +322,7 @@ impl Host {
                     })
                     .collect();
                 // `total`: responses captured so far (the next id); `kept`: how many the store still holds.
-                Ok(json!({ "items": items, "total": net.next_id(), "kept": net.len() }))
+                Ok(json!({ "items": items, "matched": matched, "total": net.next_id(), "kept": net.len() }))
             }
             Request::NetGet { tab, id } => {
                 let session = self.session_of(tab)?;
@@ -333,6 +361,36 @@ impl Host {
             Request::ActionEnd { id, error } => {
                 rt.end_action(id, error.map_or(Ok(()), Err));
                 Ok(Value::Null)
+            }
+            Request::PairOpen { a, b } => rt.open_pair(a, b).map(|pair| json!({ "pair": pair })),
+            Request::PairTabs { pair } => rt.pair(pair).map(|p| json!({ "a": p.a, "b": p.b })),
+            Request::PairSetRefs { pair, refs } => rt.set_pair_refs(pair, refs).map(|_| Value::Null),
+            Request::PairRef { pair, reference } => {
+                rt.pair_ref(pair, &reference).map(|(a, b)| json!({ "a": a, "b": b }))
+            }
+            Request::StartReduceMotion { tab } => rt.reduce_motion(tab).map(|op| json!({ "op": op })),
+            Request::PairDiff { pair, differs, regions, lines } => {
+                rt.set_pair_diff(pair, differs, regions, lines).map(|_| Value::Null)
+            }
+            Request::CompareRoot => match &self.compare_root {
+                Some((dir, prune)) => Ok(json!({ "dir": dir, "prune": prune })),
+                None => Err("this GhostPane has no directory for compare reports".into()),
+            },
+            Request::StartOutline { tab } => rt.outline(tab).map(|op| json!({ "op": op })),
+            Request::FrameRgba { tab } => {
+                let (rgba, w, h) = rt.frame_rgba(tab, true)?;
+                Ok(json!({
+                    "width": w, "height": h,
+                    "rgba": base64::engine::general_purpose::STANDARD.encode(rgba),
+                }))
+            }
+            Request::Console { tab, since } => {
+                let (items, next) = rt.console_since(tab, since)?;
+                let items: Vec<Value> = items
+                    .into_iter()
+                    .map(|m| json!({ "error": m.error, "text": m.text, "source": m.source, "line": m.line }))
+                    .collect();
+                Ok(json!({ "items": items, "next": next }))
             }
             Request::Control => Ok(match rt.control() {
                 Control::Agent => json!({ "agent": true }),

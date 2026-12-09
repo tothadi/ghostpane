@@ -1371,7 +1371,7 @@ dependencies = [
 
 [[package]]
 name = "ghostpane-cli"
-version = "0.2.4"
+version = "0.3.0"
 dependencies = [
  "block2 0.5.1",
  "ghostpane-core",
@@ -1391,7 +1391,7 @@ dependencies = [
 
 [[package]]
 name = "ghostpane-core"
-version = "0.2.4"
+version = "0.3.0"
 dependencies = [
  "ghostpane-engine",
  "png",
@@ -1400,7 +1400,7 @@ dependencies = [
 
 [[package]]
 name = "ghostpane-engine"
-version = "0.2.4"
+version = "0.3.0"
 dependencies = [
  "cef",
  "libc",
@@ -1411,18 +1411,20 @@ dependencies = [
 
 [[package]]
 name = "ghostpane-macos-bundle"
-version = "0.2.4"
+version = "0.3.0"
 dependencies = [
  "cef",
 ]
 
 [[package]]
 name = "ghostpane-mcp"
-version = "0.2.4"
+version = "0.3.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
  "ghostpane-core",
+ "jpeg-encoder",
+ "png",
  "rmcp",
  "schemars",
  "serde",
@@ -1432,7 +1434,7 @@ dependencies = [
 
 [[package]]
 name = "ghostpane-ui"
-version = "0.2.4"
+version = "0.3.0"
 dependencies = [
  "egui",
  "egui-wgpu",
@@ -1447,9 +1449,10 @@ dependencies = [
 
 [[package]]
 name = "ghostpane-viewer"
-version = "0.2.4"
+version = "0.3.0"
 dependencies = [
  "axum",
+ "futures-util",
  "ghostpane-core",
  "jpeg-encoder",
  "serde_json",

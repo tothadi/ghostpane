@@ -164,12 +164,34 @@ struct PageTexture {
     bind_group: wgpu::BindGroup,
 }
 
-/// What the window shows: the tab's latest frame, the agent's marks on it, and the chrome around it.
-pub struct Model<'a> {
+/// One page in the window: a tab's latest frame and the agent's marks on it.
+pub struct PageView<'a> {
     pub frame: Option<&'a PaintFrame>,
     pub marks: Option<&'a AgentMarks>,
+    /// The page's size in CSS pixels (its viewport).
+    pub size: (u32, u32),
+    /// Shown above the page in compare mode, e.g. "A · http://localhost:3000/orders".
+    pub label: Option<String>,
+}
+
+/// What the window shows: one page, or a pair's two pages side by side, and the chrome around them.
+pub struct Model<'a> {
+    pub pages: Vec<PageView<'a>>,
+    /// A pair's last step: whether the pages differed and the regions of differing pixels (CSS pixels).
+    pub differences: Option<(bool, &'a [[u32; 4]])>,
     pub chrome: Chrome<'a>,
 }
+
+/// Where a page is drawn in the window, in points, and how its CSS pixels scale to them.
+#[derive(Clone, Copy, Debug)]
+pub struct Slot {
+    pub rect: egui::Rect,
+    pub scale: f32,
+}
+
+/// Between a pair's pages, and above each for its label (points).
+const PAIR_GAP: f32 = 8.0;
+pub const PAIR_LABEL: f32 = 24.0;
 
 /// The result of a redraw.
 pub struct Rendered {
@@ -183,14 +205,17 @@ pub struct View {
     pub window: Arc<Window>,
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
-    page: Option<PageTexture>,
-    uploaded_seq: u64,
+    /// One texture per page slot (two for a pair) and the frame each holds.
+    pages: [Option<PageTexture>; 2],
+    uploaded_seq: [u64; 2],
     /// The window is hidden behind others or minimized: nothing is drawn (see `render`).
     occluded: bool,
     egui: egui::Context,
     egui_input: egui_winit::State,
     egui_renderer: egui_wgpu::Renderer,
     timeline_open: bool,
+    /// Compare mode: frame the regions where a pair's pages differed.
+    differences_open: bool,
 }
 
 impl View {
@@ -218,13 +243,14 @@ impl View {
             window,
             surface,
             config,
-            page: None,
-            uploaded_seq: 0,
+            pages: [None, None],
+            uploaded_seq: [0, 0],
             occluded: false,
             egui,
             egui_input,
             egui_renderer,
             timeline_open: true,
+            differences_open: true,
         }
     }
 
@@ -232,6 +258,33 @@ impl View {
     pub fn window_size_for(page: (u32, u32), timeline_open: bool) -> (f64, f64) {
         let side = if timeline_open { panel::TIMELINE_WIDTH } else { 0.0 };
         (page.0 as f64 + side as f64, page.1 as f64 + panel::TOP_BAR as f64)
+    }
+
+    /// The window's size (logical) for a pair of pages of `page` CSS pixels each, shown at half their size.
+    pub fn window_size_for_pair(page: (u32, u32), timeline_open: bool) -> (f64, f64) {
+        let side = if timeline_open { panel::TIMELINE_WIDTH } else { 0.0 };
+        (page.0 as f64 + PAIR_GAP as f64 + side as f64, page.1 as f64 / 2.0 + (panel::TOP_BAR + PAIR_LABEL) as f64)
+    }
+
+    /// Where each page goes: one page fills the page area (its viewport follows it); a pair's pages share it side by
+    /// side under their labels, each scaled down to fit (their viewports stay as they are).
+    pub fn slots(&self, sizes: &[(u32, u32)]) -> Vec<Slot> {
+        let area = self.page_rect();
+        if sizes.len() < 2 {
+            return vec![Slot { rect: area, scale: 1.0 }];
+        }
+        let n = sizes.len() as f32;
+        let width = ((area.width() - PAIR_GAP * (n - 1.0)) / n).max(1.0);
+        let height = (area.height() - PAIR_LABEL).max(1.0);
+        sizes
+            .iter()
+            .enumerate()
+            .map(|(i, &(w, h))| {
+                let scale = (width / w.max(1) as f32).min(height / h.max(1) as f32).min(1.0);
+                let min = egui::pos2(area.min.x + i as f32 * (width + PAIR_GAP), area.min.y + PAIR_LABEL);
+                Slot { rect: egui::Rect::from_min_size(min, egui::vec2(w as f32 * scale, h as f32 * scale)), scale }
+            })
+            .collect()
     }
 
     /// Where the page sits in the window, in points (= CSS pixels).
@@ -280,13 +333,14 @@ impl View {
         self.occluded
     }
 
-    /// Forgets the uploaded frame, e.g. when the view switches to another tab.
+    /// Forgets the uploaded frames, e.g. when the view switches to another tab.
     pub fn invalidate(&mut self) {
-        self.uploaded_seq = u64::MAX;
+        self.uploaded_seq = [u64::MAX; 2];
     }
 
-    pub fn needs_upload(&self, frame: &PaintFrame) -> bool {
-        frame.seq != self.uploaded_seq
+    /// Does slot `i` (0, or 1 for a pair's page B) need this frame uploaded?
+    pub fn needs_upload(&self, i: usize, frame: &PaintFrame) -> bool {
+        frame.seq != self.uploaded_seq[i.min(1)]
     }
 
     /// Draws the chrome, the page in its rectangle and the agent's marks over it.
@@ -310,11 +364,16 @@ impl View {
                 return rendered;
             }
         };
-        let frame = model.frame.filter(|f| f.width > 0 && f.height > 0);
-        if let Some(frame) = frame
-            && self.needs_upload(frame)
-        {
-            self.upload(gpu, frame);
+        let sizes: Vec<(u32, u32)> = model.pages.iter().map(|p| p.size).collect();
+        let slots = self.slots(&sizes);
+        let frames: Vec<Option<&PaintFrame>> =
+            model.pages.iter().take(2).map(|p| p.frame.filter(|f| f.width > 0 && f.height > 0)).collect();
+        for (i, frame) in frames.iter().enumerate() {
+            if let Some(frame) = frame
+                && self.needs_upload(i, frame)
+            {
+                self.upload(gpu, i, frame);
+            }
         }
         let target = surface_texture
             .texture
@@ -327,8 +386,7 @@ impl View {
                 label: Some("page"),
             });
 
-        let page_rect = self.page_rect();
-        let (prims, mut textures, screen) = self.run_egui(model, page_rect, &mut rendered);
+        let (prims, mut textures, screen) = self.run_egui(model, &slots, &mut rendered);
         for (id, deltas) in &textures.set {
             for delta in deltas {
                 self.egui_renderer.update_texture(&gpu.device, &gpu.queue, *id, delta);
@@ -353,13 +411,15 @@ impl View {
                     ..Default::default()
                 })
                 .forget_lifetime();
-            if let (Some(page), Some(_)) = (&self.page, frame) {
+            for (i, slot) in slots.iter().enumerate().take(2) {
+                let (Some(page), Some(Some(_))) = (&self.pages[i], frames.get(i)) else { continue };
                 let ppp = screen.pixels_per_point;
                 let (w, h) = (self.config.width as f32, self.config.height as f32);
-                let x = (page_rect.min.x * ppp).min(w - 1.0);
-                let y = (page_rect.min.y * ppp).min(h - 1.0);
-                let pw = (page_rect.width() * ppp).min(w - x).max(1.0);
-                let ph = (page_rect.height() * ppp).min(h - y).max(1.0);
+                let r = slot.rect;
+                let x = (r.min.x * ppp).min(w - 1.0);
+                let y = (r.min.y * ppp).min(h - 1.0);
+                let pw = (r.width() * ppp).min(w - x).max(1.0);
+                let ph = (r.height() * ppp).min(h - y).max(1.0);
                 pass.set_viewport(x, y, pw, ph, 0.0, 1.0);
                 pass.set_pipeline(&pipeline);
                 pass.set_bind_group(0, &page.bind_group, &[]);
@@ -379,36 +439,53 @@ impl View {
         rendered
     }
 
-    /// Runs one egui pass: the chrome, and the agent's marks over the page (points = CSS pixels).
+    /// Runs one egui pass: the chrome, and over each page the agent's marks (CSS pixels, scaled to the page's slot),
+    /// and for a pair the pages' labels and the regions where they differed.
     fn run_egui(
         &mut self,
         model: &Model,
-        page_rect: egui::Rect,
+        slots: &[Slot],
         rendered: &mut Rendered,
     ) -> (Vec<egui::ClippedPrimitive>, egui::TexturesDelta, egui_wgpu::ScreenDescriptor) {
         let input = self.egui_input.take_egui_input(&self.window);
         let mut timeline_open = self.timeline_open;
+        let mut differences_open = self.differences_open;
         let mut actions = Vec::new();
         let mut marks_animating = false;
         let output = self.egui.run_ui(input, |ui| {
-            panel::top_bar(ui, &model.chrome, &mut timeline_open, &mut actions);
+            let compare = model.differences.map(|(differs, _)| (differs, &mut differences_open));
+            panel::top_bar(ui, &model.chrome, &mut timeline_open, compare, &mut actions);
             if self.timeline_open {
                 panel::timeline(ui, &model.chrome);
             }
-            if let Some(marks) = model.marks {
-                let (shapes, animating) = overlay::shapes(marks, Instant::now());
-                marks_animating = animating;
-                let offset = page_rect.min.to_vec2();
-                ui.ctx()
-                    .layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("agent marks")))
-                    .with_clip_rect(page_rect)
-                    .extend(shapes.into_iter().map(|mut s| {
-                        s.translate(offset);
+            let painter =
+                ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("agent marks")));
+            for (page, slot) in model.pages.iter().zip(slots) {
+                let to_slot = egui::emath::TSTransform::new(slot.rect.min.to_vec2(), slot.scale);
+                if let Some(label) = &page.label {
+                    let at = egui::pos2(slot.rect.min.x + 6.0, slot.rect.min.y - PAIR_LABEL / 2.0);
+                    painter.text(at, egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(12.0), panel::label_color());
+                }
+                if let Some(marks) = page.marks {
+                    let (shapes, animating) = overlay::shapes(marks, Instant::now());
+                    marks_animating |= animating;
+                    painter.with_clip_rect(slot.rect).extend(shapes.into_iter().map(|mut s| {
+                        s.transform(to_slot);
                         s
                     }));
+                }
+                if let Some((true, regions)) = model.differences
+                    && self.differences_open
+                {
+                    painter.with_clip_rect(slot.rect).extend(overlay::regions(regions).into_iter().map(|mut s| {
+                        s.transform(to_slot);
+                        s
+                    }));
+                }
             }
         });
         self.timeline_open = timeline_open;
+        self.differences_open = differences_open;
         self.egui_input.handle_platform_output(&self.window, output.platform_output);
         let repaint_now = output
             .viewport_output
@@ -429,13 +506,14 @@ impl View {
         self.timeline_open
     }
 
-    fn upload(&mut self, gpu: &Gpu, frame: &PaintFrame) {
+    fn upload(&mut self, gpu: &Gpu, i: usize, frame: &PaintFrame) {
+        let i = i.min(1);
         let size = wgpu::Extent3d {
             width: frame.width,
             height: frame.height,
             depth_or_array_layers: 1,
         };
-        let same_size = self.page.as_ref().is_some_and(|p| p.texture.size() == size);
+        let same_size = self.pages[i].as_ref().is_some_and(|p| p.texture.size() == size);
         if !same_size {
             let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("page"),
@@ -462,12 +540,12 @@ impl View {
                     },
                 ],
             });
-            self.page = Some(PageTexture {
+            self.pages[i] = Some(PageTexture {
                 texture,
                 bind_group,
             });
         }
-        let page = self.page.as_ref().unwrap();
+        let page = self.pages[i].as_ref().unwrap();
         gpu.queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: &page.texture,
@@ -483,7 +561,7 @@ impl View {
             },
             size,
         );
-        self.uploaded_seq = frame.seq;
+        self.uploaded_seq[i] = frame.seq;
     }
 }
 

@@ -1,6 +1,7 @@
 //! Remote viewer: a running session's live view in any browser, for headless servers and for
 //! watching from another device. `/view` serves one embedded page; `/view/ws` streams the shown
-//! tab's frames (JPEG, CSS pixels), the agent's marks, the tabs, who has control and the timeline.
+//! tab's frames (its tab id in 4 bytes, then a JPEG in CSS pixels; both pages of a pair), the agent's
+//! marks, the tabs, who has control, a pair's differences and the timeline.
 //!
 //! The browser runs on the main thread, the viewer on the HTTP server's thread. The main thread only
 //! publishes: [`Publisher::publish`] copies the latest frame and state into watch channels, and only
@@ -70,11 +71,15 @@ pub enum ViewerEvent {
     Approve { host: String, allow: bool, always: bool },
 }
 
+/// A tab's frame on its way to the viewer's clients.
+type TabFrame = (TabId, Arc<RawFrame>);
+
 /// What the main thread publishes and the viewer's clients read.
 pub struct Hub {
     state: watch::Sender<Arc<String>>,
     timeline: watch::Sender<Arc<String>>,
-    frame: watch::Sender<Option<Arc<RawFrame>>>,
+    /// The shown page's latest frame, and page B's when a pair is shown, with their tabs.
+    frames: [watch::Sender<Option<TabFrame>>; 2],
     /// The tab the viewer shows, chosen in the page (all viewers share it).
     selected: Mutex<Option<TabId>>,
     events_tx: Mutex<mpsc::Sender<ViewerEvent>>,
@@ -87,7 +92,7 @@ impl Hub {
         Arc::new(Hub {
             state: watch::channel(Arc::new(String::new())).0,
             timeline: watch::channel(Arc::new(String::new())).0,
-            frame: watch::channel(None).0,
+            frames: [watch::channel(None).0, watch::channel(None).0],
             selected: Mutex::new(None),
             events_tx: Mutex::new(events_tx),
             events_rx: Mutex::new(events_rx),
@@ -104,14 +109,22 @@ pub struct Publisher {
     hub: Arc<Hub>,
     timeline_seq: Option<u64>,
     state_sig: Option<u64>,
-    frame: Option<(TabId, u64)>,
-    frame_at: Instant,
+    /// What each frame channel last carried (tab, paint count), and when.
+    frames: [Option<(TabId, u64)>; 2],
+    frames_at: [Instant; 2],
     watched: bool,
 }
 
 impl Publisher {
     pub fn new(hub: Arc<Hub>) -> Self {
-        Publisher { hub, timeline_seq: None, state_sig: None, frame: None, frame_at: Instant::now(), watched: false }
+        Publisher {
+            hub,
+            timeline_seq: None,
+            state_sig: None,
+            frames: [None, None],
+            frames_at: [Instant::now(); 2],
+            watched: false,
+        }
     }
 
     /// What the user did in the viewer since the last call.
@@ -138,7 +151,7 @@ impl Publisher {
             self.watched = true;
             self.timeline_seq = None;
             self.state_sig = None;
-            self.frame = None;
+            self.frames = [None, None];
         }
         // The viewer's choice, else the window's tab, else the tab the agent acted on last.
         let selected = *self.hub.selected.lock().unwrap();
@@ -160,17 +173,28 @@ impl Publisher {
             self.hub.state.send_replace(Arc::new(state_json(rt, shown).to_string()));
         }
 
-        let Some(t) = shown.and_then(|t| rt.tab(t).ok()) else { return };
-        let frame = t.page().frame.borrow();
-        let key = (t.id, frame.seq);
-        if frame.width == 0 || self.frame == Some(key) || self.frame_at.elapsed() < FRAME_INTERVAL {
-            return;
+        for (slot, tab) in shown_pages(rt, shown).into_iter().enumerate().take(2) {
+            let Ok(t) = rt.tab(tab) else { continue };
+            let frame = t.page().frame.borrow();
+            let key = (t.id, frame.seq);
+            if frame.width == 0 || self.frames[slot] == Some(key) || self.frames_at[slot].elapsed() < FRAME_INTERVAL {
+                continue;
+            }
+            let scale = t.page().viewport.get().map_or(1.0, |vp| vp.scale);
+            let raw = RawFrame::copy(&frame, scale);
+            self.frames[slot] = Some(key);
+            self.frames_at[slot] = Instant::now();
+            self.hub.frames[slot].send_replace(Some((t.id, Arc::new(raw))));
         }
-        let scale = t.page().viewport.get().map_or(1.0, |vp| vp.scale);
-        let raw = RawFrame::copy(&frame, scale);
-        self.frame = Some(key);
-        self.frame_at = Instant::now();
-        self.hub.frame.send_replace(Some(Arc::new(raw)));
+    }
+}
+
+/// The pages the viewer shows for `shown`: the tab, or both tabs of its pair (A first).
+fn shown_pages(rt: &Runtime, shown: Option<TabId>) -> Vec<TabId> {
+    let Some(tab) = shown else { return Vec::new() };
+    match rt.pair_of(tab).and_then(|p| rt.pair(p).ok()) {
+        Some(p) => vec![p.a, p.b],
+        None => vec![tab],
     }
 }
 
@@ -181,9 +205,12 @@ fn state_signature(rt: &Runtime, shown: Option<TabId>) -> u64 {
     for t in rt.tabs() {
         (t.id, t.title(), t.url()).hash(&mut h);
     }
-    if let Some(t) = shown.and_then(|t| rt.tab(t).ok()) {
+    for t in shown_pages(rt, shown).into_iter().filter_map(|t| rt.tab(t).ok()) {
         t.marks().seq.hash(&mut h);
         t.page().viewport.get().map(|vp| (vp.width, vp.height)).hash(&mut h);
+    }
+    if let Some(p) = shown.and_then(|t| rt.pair_of(t)).and_then(|p| rt.pair(p).ok()) {
+        p.diff.as_ref().map(|d| d.seq).hash(&mut h);
     }
     match rt.control() {
         Control::Agent => 0u8.hash(&mut h),
@@ -196,19 +223,43 @@ fn state_signature(rt: &Runtime, shown: Option<TabId>) -> u64 {
 fn state_json(rt: &Runtime, shown: Option<TabId>) -> Value {
     let now = Instant::now();
     let tabs: Vec<Value> = rt.tabs().map(|t| json!({ "id": t.id, "title": t.title(), "url": t.url() })).collect();
+    let marks_of = |t: &ghostpane_core::Tab| {
+        let m = t.marks();
+        let age = |at: Instant| now.duration_since(at).as_millis() as u64;
+        json!({
+            "pointer": m.pointer,
+            "clicks": m.clicks.iter().map(|(at, x, y)| json!([age(*at), x, y])).collect::<Vec<_>>(),
+            "target": m.target.map(|(at, r)| json!([age(at), r[0], r[1], r[2], r[3]])),
+        })
+    };
+    let viewport_of = |t: &ghostpane_core::Tab| t.page().viewport.get().map(|vp| json!([vp.width, vp.height]));
     let (marks, viewport) = match shown.and_then(|t| rt.tab(t).ok()) {
-        Some(t) => {
-            let m = t.marks();
-            let age = |at: Instant| now.duration_since(at).as_millis() as u64;
-            let marks = json!({
-                "pointer": m.pointer,
-                "clicks": m.clicks.iter().map(|(at, x, y)| json!([age(*at), x, y])).collect::<Vec<_>>(),
-                "target": m.target.map(|(at, r)| json!([age(at), r[0], r[1], r[2], r[3]])),
-            });
-            (marks, t.page().viewport.get().map(|vp| json!([vp.width, vp.height])))
-        }
+        Some(t) => (marks_of(t), viewport_of(t)),
         None => (Value::Null, None),
     };
+    // The pages shown: one, or a pair's A and B side by side.
+    let pair = shown.and_then(|t| rt.pair_of(t)).and_then(|p| rt.pair(p).ok());
+    let pages: Vec<Value> = shown_pages(rt, shown)
+        .into_iter()
+        .filter_map(|t| rt.tab(t).ok())
+        .zip(["A", "B"])
+        .map(|(t, side)| {
+            json!({
+                "tab": t.id, "side": pair.map(|_| side), "url": t.url(),
+                "marks": marks_of(t), "viewport": viewport_of(t),
+            })
+        })
+        .collect();
+    let pair = pair.map(|p| {
+        let diff = p.diff.as_ref();
+        json!({
+            "id": p.id, "a": p.a, "b": p.b,
+            "compared": diff.is_some(),
+            "differs": diff.is_some_and(|d| d.differs),
+            "regions": diff.map(|d| d.regions.clone()).unwrap_or_default(),
+            "lines": diff.map(|d| d.lines.clone()).unwrap_or_default(),
+        })
+    });
     let control = match rt.control() {
         Control::Agent => json!({ "user": false }),
         Control::User { request, .. } => json!({ "user": true, "request": request }),
@@ -222,7 +273,7 @@ fn state_json(rt: &Runtime, shown: Option<TabId>) -> Value {
         .collect();
     json!({
         "type": "state", "tabs": tabs, "shown": shown, "marks": marks, "viewport": viewport, "control": control,
-        "questions": questions,
+        "questions": questions, "pages": pages, "pair": pair,
     })
 }
 
@@ -241,7 +292,7 @@ fn timeline_json(rt: &Runtime) -> Value {
             };
             json!({
                 "id": a.id, "tab": a.tab, "at": at_ms, "tool": a.tool, "detail": a.detail,
-                "reason": a.reason, "status": status, "error": error,
+                "reason": a.reason, "status": status, "error": error, "differs": a.differs,
             })
         })
         .collect();
@@ -388,15 +439,40 @@ async fn recording_frame(State(app): State<AppState>, UrlPath((name, file)): Url
     }
 }
 
-async fn client(hub: Arc<Hub>, mut socket: WebSocket) {
+/// One viewer: its input is read in a task of its own, so the user's clicks and keys never wait behind a frame
+/// being encoded or sent (a pair's two pages send twice the frames).
+async fn client(hub: Arc<Hub>, socket: WebSocket) {
+    use futures_util::StreamExt;
+    let (tx, mut rx) = socket.split();
+    let input_hub = hub.clone();
+    let mut input = tokio::spawn(async move {
+        while let Some(Ok(message)) = rx.next().await {
+            match message {
+                Message::Text(text) => on_message(&input_hub, &text),
+                Message::Close(_) => break,
+                _ => {}
+            }
+        }
+    });
+    tokio::select! {
+        _ = send_updates(hub, tx) => input.abort(),
+        _ = &mut input => {}
+    }
+}
+
+/// Sends the state, the timeline and the frames as they change, until the viewer goes away.
+async fn send_updates(hub: Arc<Hub>, mut socket: futures_util::stream::SplitSink<WebSocket, Message>) {
+    use futures_util::SinkExt;
     let mut state = hub.state.subscribe();
     let mut timeline = hub.timeline.subscribe();
-    let mut frame = hub.frame.subscribe();
+    let mut frame_a = hub.frames[0].subscribe();
+    let mut frame_b = hub.frames[1].subscribe();
     // The publisher sees the new watcher on its next round and sends everything; until then send what
     // is there.
     state.mark_changed();
     timeline.mark_changed();
-    frame.mark_changed();
+    frame_a.mark_changed();
+    frame_b.mark_changed();
     loop {
         tokio::select! {
             changed = state.changed() => {
@@ -409,19 +485,31 @@ async fn client(hub: Arc<Hub>, mut socket: WebSocket) {
                 let text = timeline.borrow_and_update().clone();
                 if !text.is_empty() && socket.send(Message::Text(text.as_str().into())).await.is_err() { break; }
             }
-            changed = frame.changed() => {
+            changed = frame_a.changed() => {
                 if changed.is_err() { break; }
-                let Some(raw) = frame.borrow_and_update().clone() else { continue };
-                let Ok(Some(jpeg)) = tokio::task::spawn_blocking(move || encode(&raw)).await else { continue };
-                if socket.send(Message::Binary(jpeg.into())).await.is_err() { break; }
+                let Some(frame) = frame_a.borrow_and_update().clone() else { continue };
+                if send_frame(&mut socket, frame).await.is_err() { break; }
             }
-            message = socket.recv() => match message {
-                Some(Ok(Message::Text(text))) => on_message(&hub, &text),
-                Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
-                _ => {}
-            },
+            changed = frame_b.changed() => {
+                if changed.is_err() { break; }
+                let Some(frame) = frame_b.borrow_and_update().clone() else { continue };
+                if send_frame(&mut socket, frame).await.is_err() { break; }
+            }
         }
     }
+}
+
+/// A frame for the page: its tab (4 bytes, big-endian), then the JPEG. A frame that doesn't encode is skipped.
+async fn send_frame(
+    socket: &mut futures_util::stream::SplitSink<WebSocket, Message>,
+    (tab, raw): TabFrame,
+) -> Result<(), axum::Error> {
+    use futures_util::SinkExt;
+    let Ok(Some(jpeg)) = tokio::task::spawn_blocking(move || encode(&raw)).await else { return Ok(()) };
+    let mut message = Vec::with_capacity(4 + jpeg.len());
+    message.extend_from_slice(&tab.to_be_bytes());
+    message.extend_from_slice(&jpeg);
+    socket.send(Message::Binary(message.into())).await
 }
 
 /// What the page asks for.

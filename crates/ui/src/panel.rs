@@ -17,6 +17,8 @@ const SECONDARY: Color32 = Color32::from_rgb(0xa3, 0xaa, 0xb3);
 const MUTED: Color32 = Color32::from_rgb(0x6f, 0x77, 0x81);
 const ACCENT: Color32 = Color32::from_rgb(0x10, 0xb9, 0x81);
 const ERROR: Color32 = Color32::from_rgb(0xe0, 0x6c, 0x63);
+/// A step after which a pair's pages differed.
+const DIFFERS: Color32 = Color32::from_rgb(0xe1, 0x1d, 0x48);
 
 /// What the chrome shows.
 pub struct Chrome<'a> {
@@ -63,8 +65,20 @@ pub fn style(ctx: &egui::Context) {
     });
 }
 
-/// The tab strip. Returns the actions the user took.
-pub fn top_bar(ui: &mut Ui, chrome: &Chrome, timeline_open: &mut bool, actions: &mut Vec<UiAction>) {
+/// The colour of a pair's page labels.
+pub fn label_color() -> Color32 {
+    SECONDARY
+}
+
+/// The tab strip. Returns the actions the user took. `compare`: a pair is shown; whether its last step differed and
+/// the switch for framing the differences.
+pub fn top_bar(
+    ui: &mut Ui,
+    chrome: &Chrome,
+    timeline_open: &mut bool,
+    compare: Option<(bool, &mut bool)>,
+    actions: &mut Vec<UiAction>,
+) {
     let frame = Frame::new().fill(BG).inner_margin(Margin::symmetric(8, 0)).stroke(Stroke::new(1.0, HAIRLINE));
     egui::Panel::top("tabs").exact_size(TOP_BAR).resizable(false).frame(frame).show(ui, |ui| {
         ui.horizontal_centered(|ui| {
@@ -85,6 +99,15 @@ pub fn top_bar(ui: &mut Ui, chrome: &Chrome, timeline_open: &mut bool, actions: 
                 let text = RichText::new("Timeline").size(13.0).color(if *timeline_open { PRIMARY } else { SECONDARY });
                 if ui.selectable_label(*timeline_open, text).clicked() {
                     *timeline_open = !*timeline_open;
+                }
+                if let Some((differs, open)) = compare {
+                    let color = if *open { PRIMARY } else { SECONDARY };
+                    let text = RichText::new("Differences").size(13.0).color(color);
+                    if ui.selectable_label(*open, text).clicked() {
+                        *open = !*open;
+                    }
+                    let (word, color) = if differs { ("A and B differ", DIFFERS) } else { ("A and B match", ACCENT) };
+                    ui.label(RichText::new(word).size(12.0).color(color));
                 }
                 if let Some(q) = chrome.questions.first() {
                     // Answers first: a page waits for them. The rightmost is the safe default.
@@ -176,6 +199,15 @@ fn row(ui: &mut Ui, a: &Action, shown: Option<TabId>, now: (Instant, SystemTime)
             ui.add(Label::new(RichText::new(title).size(13.0).color(PRIMARY)).wrap());
             let meta = format!("{}  {tab}{meta}", clock(a.at, now));
             ui.add(Label::new(RichText::new(meta).size(11.0).monospace().color(MUTED)).truncate());
+            match a.differs {
+                Some(true) => {
+                    ui.label(RichText::new("A and B differ").size(11.0).color(DIFFERS));
+                }
+                Some(false) => {
+                    ui.label(RichText::new("A and B match").size(11.0).color(MUTED));
+                }
+                None => {}
+            }
             if let Some(Err(e)) = &a.outcome {
                 ui.add(Label::new(RichText::new(short(e, 200)).size(11.0).color(ERROR)).wrap());
             }

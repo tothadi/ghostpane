@@ -20,8 +20,10 @@ You can take over at any moment and hand control back.
 > clicks, a timeline of its steps, takeover and hand-back, and `handoff` when the agent needs you, with webhook
 > notifications. Runs can be recorded and replayed, and domain rules decide which sites pages may reach. Releases
 > install through Homebrew, a `.deb` or a tarball; a background service shares one browser between agents, each with
-> its own tabs, and a Claude Code plugin connects Claude to it. Windows is next (see [Roadmap](#roadmap)).
-> See [examples/sofascore](examples/sofascore/) for an agent run end to end.
+> its own tabs, and a Claude Code plugin connects Claude to it. Compare mode (0.3) drives two builds of a UI side by
+> side and reports what differs after every step. Windows is next (see [Roadmap](#roadmap)).
+> See [examples/sofascore](examples/sofascore/) for an agent run end to end, and
+> [examples/compare](examples/compare/) for an agent comparing two builds after an upgrade.
 
 ## Why
 
@@ -186,9 +188,43 @@ without a desktop, `loginctl enable-linger` keeps the service running without a 
 
 `ghostpane mcp [--show] [--profile NAME] [--profiles DIR]` serves the tools over stdio: `open`, `goto`, `snapshot`,
 `click`, `type`, `press`, `scroll`, `wait_for`, `network_list`, `network_get`, `page_fetch`, `eval`, `screenshot`,
-`tabs`, `close`, `show`, `hide`, `handoff`. Profiles (cookies, storage) persist in the profiles directory; one GhostPane process
+`tabs`, `close`, `show`, `hide`, `handoff`, `compare_open`. Profiles (cookies, storage) persist in the profiles directory; one GhostPane process
 per directory. `snapshot` takes `find` to return only the matching lines of a large page (with their ancestors
 and contents; `a|b` finds either), and references stay those of the whole outline.
+
+**Compare mode** ([example](examples/compare/)) drives two versions of a UI side by side, e.g. the build before and after a
+dependency upgrade, or a page before and after a migration to another framework. `compare_open(url_a, url_b)` opens
+page A and page B as a pair: two tabs with the same viewport, the same random seed for the human-like input (the same
+mouse paths and timing) and `prefers-reduced-motion: reduce` (`reduce_motion`, on by default), so animations don't
+make them differ. `goto`, `snapshot`, `click`, `type`, `press`, `scroll`, `wait_for`, `screenshot`, `eval` and `close`
+take `pair` instead of `tab` and run in both pages at once; `side: "a"` or `"b"` runs in one. A pair's `snapshot`
+pairs the two outlines (a patience diff of their accessibility trees, so different markup for the same UI still
+pairs up): a line both pages have is shown once, `~` marks an element whose name, value or state differs, and
+`[A only]` and `[B only]` what one page lacks. One reference then means the element in each page; an element only
+one page has needs `side`. A path given to `goto` on a pair stays on each page's origin (two dev servers on two
+ports). After every step on a pair, GhostPane compares the pages and the result lists what differs:
+
+- the URL's path and query, and the title;
+- the pixels of the viewport, once neither page has painted for 300 ms: a colour difference counts above a
+  threshold in YIQ space, anti-aliasing doesn't (the method of pixelmatch, in GhostPane's own code), changed pixels
+  are grouped into regions, and `mask` selectors given to `compare_open` (a clock, an ad) and a focused field's
+  blinking caret are left out;
+- the outline, paired like a pair's snapshot (the agent's references stay as they are);
+- the step's responses (requests only one page made, and statuses that differ) and the console errors and warnings
+  only one page logged (read in the browser process, which the page can't see).
+
+In the window (`show` on a tab of the pair) and in the remote viewer, page A and page B stand side by side, each scaled to fit, with the
+agent's pointer on both. The regions where the last step's pixels differed are framed in red (the "Differences"
+switch), the top bar says whether A and B differ, and the timeline marks each step that left them different. The
+user can take over either page: the mouse acts on the page it is over, keys go to the page clicked last.
+`compare_check` compares the pages without acting. `compare_report` writes the pair's report, also after `close`:
+a `report.html` that opens from disk (no scripts, nothing from elsewhere) and a `report.json`, next to each step's
+screenshots of page A and B (JPEG) and an image of the differing pixels with their regions framed (PNG). The images
+are written as the steps happen. Reports go into the recording (`compare/` in the run's directory) with `--record`,
+else into `compare-reports/` beside the profiles directory (the service's data directory), where GhostPane keeps the
+newest 50. A report keeps a pair's first 500 steps. Both builds should read the same data (the same backend or
+fixtures), or every difference is about the data. GhostPane can't freeze a page's clock or random values (that would
+mean touching the page's main world): mask such elements.
 
 Tabs belong to the agent (MCP client or HTTP session) that opened them: `tabs` lists only the agent's own, another
 agent's tab can't be used, and `network_list` and `network_get` show only the responses of its own tabs. Tabs close
@@ -273,6 +309,7 @@ Planned: a one-shot `fetch` with extraction.
 | **M2** Window UI ✅ | Show and hide on running sessions, overlay, action timeline, takeover and hand-back. |
 | **M3** Remote viewer and MCP over HTTP ✅ | MCP over HTTP; live view in a browser for headless servers, with takeover and `handoff`; handoff notifications (webhook); recording and replay; domain allow and deny lists with approval for new domains, and a request log. |
 | **M4** Packaging and CI ✅ | CI on every push (macOS and Linux). Release binaries of the standard variant on GitHub: macOS through a Homebrew tap (ad-hoc signed), Linux as a `.deb` (sets up Chromium's sandbox), an AUR package (`ghostpane-bin`), a Homebrew formula and a tarball (rpath, `.desktop` file and icon; one package for desktops and servers). Tabs owned by the agent that opened them, with an idle timeout; a local service (`ghostpane service`, launchd or systemd) that agents share, and a Claude Code plugin with a skill. CEF update workflow. |
+| **Compare mode** ✅ (0.3) | Two builds of a UI as a pair (`compare_open`): the same actions in both pages at once with the same human-like input, paired outlines with one reference per element, the differences after every step (pixels, outline, responses, console), a report with the step images (`compare_report`), and both pages side by side in the window and the viewer. Everything is built into GhostPane, with no external tools. |
 | **M5** Windows | The port (CEF start-up, the app folder, display information, the window and takeover), a package with `ghostpane.exe`, and CI on Windows x64. Waits for a Windows test machine. |
 | **M6** Own apt repository | A signed apt repository, so `apt upgrade` brings new versions. |
 | **M7** Codecs build | Patches for a custom CEF with proprietary codecs (Google Chrome client-hint brands, media permissions that prompt instead of deny), a `codecs` build switch in GhostPane, a local build and test against installed Chrome (fingerprint, H.264/AAC playback), and tested build instructions. Never released (codec patent licensing); a Linux build needs a machine with 16 GB or more of RAM. |

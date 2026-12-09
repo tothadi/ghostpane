@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Orders · Northwind Supply</title>
+<style>
+  body { margin: 0; font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; color: #1c2025; background: #f6f7f9; }
+  header { display: flex; align-items: center; gap: 24px; padding: 0 24px; height: var(--header, 56px);
+    background: #fff; border-bottom: 1px solid #e3e6ea; }
+  header b { font-size: 15px; }
+  header nav a { color: #5b6470; text-decoration: none; margin-right: 16px; }
+  header nav a.on { color: #1c2025; font-weight: 600; }
+  main { display: grid; grid-template-columns: 1fr 320px; gap: 20px; padding: 24px; }
+  h1 { font-size: 22px; font-weight: 600; margin: 0 0 16px; }
+  .bar { display: flex; gap: 8px; margin-bottom: 12px; }
+  input, select, button { font: inherit; padding: 6px 10px; border: 1px solid #cfd4da; border-radius: 6px; background: #fff; }
+  button.primary { background: #1f6feb; color: #fff; border-color: #1f6feb; }
+  table { width: 100%; border-collapse: collapse; background: #fff; border: 1px solid #e3e6ea; border-radius: 8px; }
+  th, td { text-align: left; padding: 8px 12px; border-bottom: 1px solid #eef0f2; }
+  th { font-weight: 500; color: #5b6470; font-size: 13px; }
+  td.num { text-align: right; font-variant-numeric: tabular-nums; }
+  tr.row { cursor: pointer; }
+  tr.row:hover { background: #f3f6fb; }
+  .status { font-size: 12px; padding: 2px 8px; border-radius: 99px; background: #eef0f2; }
+  .status.shipped { background: #e3f4ea; color: #1a7f45; }
+  .status.open { background: #fff4dc; color: #8a5a00; }
+  aside { background: #fff; border: 1px solid #e3e6ea; border-radius: 8px; padding: 16px; min-height: 200px; }
+  aside h2 { font-size: 15px; margin: 0 0 8px; }
+  .muted { color: #8a929c; }
+  #toast { margin-top: 12px; color: #1a7f45; }
+</style>
+</head>
+<body>
+<header><b>Northwind Supply</b><nav><a class="on" href="/">Orders</a><a href="/">Customers</a></nav></header>
+<main>
+  <section>
+    <h1>Orders</h1>
+    <div class="bar">
+      <input id="search" aria-label="Search orders" placeholder="Search customer">
+      <select id="status" aria-label="Status"><option value="">All statuses</option><option>open</option><option>shipped</option></select>
+      <button id="apply">Search</button>
+      <button id="export" class="primary"></button>
+    </div>
+    <table><thead><tr><th>Order</th><th>Customer</th><th>Date</th><th>Status</th><th class="num">Total</th></tr></thead>
+      <tbody id="rows"></tbody></table>
+    <div id="toast" role="status"></div>
+  </section>
+  <aside id="detail"><h2>Order details</h2><p class="muted">Select an order</p></aside>
+</main>
+<script src="app.js"></script>
+</body>
+</html>
