@@ -667,7 +667,7 @@ impl McpApp {
         if let Some(change) = self.exe_watch.as_mut().and_then(service::ExeWatch::check) {
             let code = match change {
                 service::ExeChange::Replaced => {
-                    eprintln!("the ghostpane binary was replaced (an upgrade): exiting, the service starts the new one");
+                    eprintln!("exiting: the service starts the new ghostpane binary");
                     service::EXIT_REPLACED
                 }
                 service::ExeChange::Removed => {
