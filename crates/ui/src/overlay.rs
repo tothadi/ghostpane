@@ -75,3 +75,15 @@ fn pointer(tip: Pos2) -> Vec<Shape> {
         Shape::Path(PathShape::closed_line(at(0.0, 0.0), PathStroke::new(1.4, Color32::WHITE))),
     ]
 }
+
+/// Frames around the regions where a pair's pages differed (CSS pixels).
+pub fn regions(regions: &[[u32; 4]]) -> Vec<Shape> {
+    const DIFFERS: Color32 = Color32::from_rgb(0xe1, 0x1d, 0x48);
+    regions
+        .iter()
+        .map(|&[x, y, w, h]| {
+            let rect = Rect::from_min_size(pos2(x as f32, y as f32), vec2(w as f32, h as f32)).expand(2.0);
+            Shape::rect_stroke(rect, CornerRadius::same(3), Stroke::new(2.0, DIFFERS), StrokeKind::Outside)
+        })
+        .collect()
+}

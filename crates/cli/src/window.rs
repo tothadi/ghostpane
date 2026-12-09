@@ -5,7 +5,7 @@ use ghostpane_core::{Runtime, TabId};
 use ghostpane_engine::browser::Viewport;
 use ghostpane_engine::cef::{ImplBrowserHost, PaintElementType};
 use ghostpane_engine::input;
-use ghostpane_ui::{Chrome, Gpu, Model, UiAction, View};
+use ghostpane_ui::{Chrome, Gpu, Model, PageView, UiAction, View};
 use std::sync::Arc;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
@@ -16,8 +16,8 @@ use winit::window::Window;
 pub struct WindowHost {
     gpu: Option<Gpu>,
     view: Option<View>,
-    /// Last position of the user's own mouse over the page (CSS pixels), `None` outside it.
-    user_cursor: Option<(i32, i32)>,
+    /// Last position of the user's own mouse over a page (its tab, CSS pixels), `None` outside them.
+    user_cursor: Option<(TabId, i32, i32)>,
     /// The title the window shows (the page's title).
     title: String,
     /// What was last drawn, to tell when to redraw.
@@ -30,6 +30,24 @@ pub struct WindowHost {
     fitted: Option<(u32, u32)>,
     /// What the user asked for in the chrome, applied in [`WindowHost::update`].
     actions: Vec<UiAction>,
+    /// The tab the user's last click went to: their keys go there (a pair shows two).
+    key_tab: Option<TabId>,
+    /// The shown pair's last step, to redraw when another is compared.
+    diff_seq: u64,
+}
+
+/// The tabs the window shows for `tab`: the tab, or both tabs of its pair (A first).
+fn shown_tabs(runtime: &Runtime, tab: Option<TabId>) -> Vec<TabId> {
+    let Some(tab) = tab else { return Vec::new() };
+    match runtime.pair_of(tab).and_then(|p| runtime.pair(p).ok()) {
+        Some(p) => vec![p.a, p.b],
+        None => vec![tab],
+    }
+}
+
+/// A tab's page size (CSS pixels).
+fn page_size(runtime: &Runtime, tab: TabId) -> (u32, u32) {
+    runtime.tab(tab).ok().and_then(|t| t.page().viewport.get()).map_or((1, 1), |vp| (vp.width, vp.height))
 }
 
 impl WindowHost {
@@ -49,7 +67,11 @@ impl WindowHost {
             .and_then(|t| runtime.tab(t).ok())
             .and_then(|t| t.page().viewport.get())
             .map_or(default_size, |vp| (vp.width, vp.height));
-        let (width, height) = View::window_size_for(page, true);
+        let (width, height) = if shown_tabs(runtime, tab).len() == 2 {
+            View::window_size_for_pair(page, true)
+        } else {
+            View::window_size_for(page, true)
+        };
         self.title = window_title(runtime, tab);
         platform::set_window_shown(true);
         let attrs = platform::attributes(Window::default_attributes())
@@ -85,9 +107,12 @@ impl WindowHost {
     }
 
     /// Gives the tab the page area's size and the window's scale, so its frames map 1:1 onto the
-    /// window's pixels.
+    /// window's pixels. A pair's tabs keep their size (both must stay alike); the window scales them.
     fn fit(&mut self, runtime: &mut Runtime, tab: Option<TabId>) {
         let (Some(view), Some(tab)) = (self.view.as_ref(), tab) else { return };
+        if shown_tabs(runtime, Some(tab)).len() == 2 {
+            return;
+        }
         let rect = view.page_rect();
         let size = (rect.width().round() as u32, rect.height().round() as u32);
         if size.0 < 1 || size.1 < 1 || self.fitted == Some(size) {
@@ -138,9 +163,15 @@ impl WindowHost {
             || runtime.timeline_seq() != self.timeline_seq
             || tab_count != self.tab_count
             || policy_seq != self.policy_seq;
-        if let Some(t) = tab.and_then(|t| runtime.tab(t).ok()) {
-            redraw |= t.marks().seq != self.marks_seq || view.needs_upload(&t.page().frame.borrow());
+        let mut marks_seq = 0;
+        for (i, t) in shown_tabs(runtime, *tab).into_iter().enumerate() {
+            if let Ok(t) = runtime.tab(t) {
+                marks_seq += t.marks().seq;
+                redraw |= view.needs_upload(i, &t.page().frame.borrow());
+            }
         }
+        let diff_seq = tab.and_then(|t| runtime.pair_of(t)).and_then(|p| runtime.pair(p).ok()?.diff.as_ref().map(|d| d.seq));
+        redraw |= marks_seq != self.marks_seq || diff_seq.unwrap_or(0) != self.diff_seq;
         if redraw {
             view.window.request_redraw();
         }
@@ -148,7 +179,9 @@ impl WindowHost {
 
     fn redraw(&mut self, runtime: &Runtime, tab: Option<TabId>) {
         let (Some(view), Some(gpu)) = (self.view.as_mut(), self.gpu.as_mut()) else { return };
-        let shown = tab.and_then(|t| runtime.tab(t).ok());
+        let shown: Vec<&ghostpane_core::Tab> =
+            shown_tabs(runtime, tab).into_iter().filter_map(|t| runtime.tab(t).ok()).collect();
+        let pair = shown.len() == 2;
         let tabs: Vec<(TabId, String)> = runtime
             .tabs()
             .map(|t| {
@@ -156,11 +189,23 @@ impl WindowHost {
                 (t.id, if title.is_empty() { t.url() } else { title })
             })
             .collect();
-        let frame = shown.map(|t| t.page().frame.borrow());
+        let frames: Vec<_> = shown.iter().map(|t| t.page().frame.borrow()).collect();
+        let pages = shown
+            .iter()
+            .zip(&frames)
+            .zip(["A", "B"])
+            .map(|((t, frame), side)| PageView {
+                frame: Some(&**frame),
+                marks: Some(t.marks()),
+                size: page_size(runtime, t.id),
+                label: pair.then(|| format!("{side} · {}", t.url())),
+            })
+            .collect();
+        let diff = tab.and_then(|t| runtime.pair_of(t)).and_then(|p| runtime.pair(p).ok()).and_then(|p| p.diff.as_ref());
         let questions = runtime.policy().map(|p| p.questions()).unwrap_or_default();
         let model = Model {
-            frame: frame.as_deref(),
-            marks: shown.map(|t| t.marks()),
+            pages,
+            differences: if pair { Some(diff.map_or((false, &[][..]), |d| (d.differs, &d.regions[..]))) } else { None },
             chrome: Chrome {
                 tabs: &tabs,
                 shown: tab,
@@ -173,7 +218,8 @@ impl WindowHost {
 
         self.animating = rendered.animating;
         self.actions.extend(rendered.actions);
-        self.marks_seq = shown.map_or(0, |t| t.marks().seq);
+        self.marks_seq = shown.iter().map(|t| t.marks().seq).sum();
+        self.diff_seq = diff.map_or(0, |d| d.seq);
         self.timeline_seq = runtime.timeline_seq();
         self.tab_count = tabs.len();
         self.policy_seq = runtime.policy().map_or(0, |p| p.seq());
@@ -211,33 +257,37 @@ impl WindowHost {
             }
             // User takeover: the user's own input travels the same host-event path.
             WindowEvent::CursorMoved { position, .. } => {
-                self.user_cursor = self.page_point(position.x, position.y);
-                if let Some((x, y)) = self.user_cursor {
-                    Self::user_step(runtime, tab, input::Step::MouseMove { x, y, modifiers: 0 });
+                self.user_cursor = self.page_point(runtime, tab, position.x, position.y);
+                if let Some((t, x, y)) = self.user_cursor {
+                    Self::user_step(runtime, Some(t), input::Step::MouseMove { x, y, modifiers: 0 });
                 }
             }
             WindowEvent::CursorLeft { .. } => self.user_cursor = None,
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
-                let Some((x, y)) = self.user_cursor else { return false };
+                let Some((t, x, y)) = self.user_cursor else { return false };
                 // Acting on the page takes control from the agent.
                 runtime.user_takes_control();
+                if state == ElementState::Pressed {
+                    self.key_tab = Some(t);
+                }
                 let step = match state {
                     ElementState::Pressed => input::Step::MouseDown { x, y },
                     ElementState::Released => input::Step::MouseUp { x, y },
                 };
-                Self::user_step(runtime, tab, step);
+                Self::user_step(runtime, Some(t), step);
             }
             WindowEvent::MouseWheel { delta, .. } => {
-                let Some((x, y)) = self.user_cursor else { return false };
+                let Some((t, x, y)) = self.user_cursor else { return false };
                 runtime.user_takes_control();
+                let zoom = self.slot_scale(runtime, tab, t) as f64;
                 let (dx, dy) = match delta {
                     MouseScrollDelta::LineDelta(x, y) => ((x * 40.0) as i32, (y * 40.0) as i32),
                     MouseScrollDelta::PixelDelta(p) => {
-                        let scale = self.scale();
+                        let scale = self.scale() * zoom;
                         ((p.x / scale) as i32, (p.y / scale) as i32)
                     }
                 };
-                Self::user_step(runtime, tab, input::Step::Wheel { x, y, dx, dy });
+                Self::user_step(runtime, Some(t), input::Step::Wheel { x, y, dx, dy });
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed && !for_chrome => {
                 use winit::keyboard::{Key, NamedKey};
@@ -252,9 +302,12 @@ impl WindowHost {
                     Key::Named(NamedKey::ArrowDown) => input::named_key_events("down"),
                     _ => event.text.as_ref().map(|t| t.chars().flat_map(input::char_key_events).collect()),
                 };
-                if let (Some(events), Some(tab)) = (events, tab) {
+                // Keys go where the user last clicked; on a pair, page A until then.
+                let shown = shown_tabs(runtime, tab);
+                let target = self.key_tab.filter(|t| shown.contains(t)).or(shown.first().copied());
+                if let (Some(events), Some(target)) = (events, target) {
                     runtime.user_takes_control();
-                    let _ = runtime.send_keys_now(tab, events);
+                    let _ = runtime.send_keys_now(target, events);
                 }
             }
             _ => {}
@@ -262,13 +315,26 @@ impl WindowHost {
         false
     }
 
-    /// A window position (physical pixels) as a point on the page (CSS pixels), if it is over the page.
-    fn page_point(&self, x: f64, y: f64) -> Option<(i32, i32)> {
+    /// A window position (physical pixels) as a point on a shown page (its tab, CSS pixels), if it is over one.
+    fn page_point(&self, runtime: &Runtime, tab: Option<TabId>, x: f64, y: f64) -> Option<(TabId, i32, i32)> {
         let view = self.view.as_ref()?;
         let scale = view.window.scale_factor();
         let p = egui_pos(x / scale, y / scale);
-        let rect = view.page_rect();
-        rect.contains(p).then_some(((p.x - rect.min.x) as i32, (p.y - rect.min.y) as i32))
+        let tabs = shown_tabs(runtime, tab);
+        let sizes: Vec<(u32, u32)> = tabs.iter().map(|t| page_size(runtime, *t)).collect();
+        let slots = view.slots(&sizes);
+        tabs.iter().zip(slots).find(|(_, slot)| slot.rect.contains(p)).map(|(t, slot)| {
+            let (px, py) = ((p.x - slot.rect.min.x) / slot.scale, (p.y - slot.rect.min.y) / slot.scale);
+            (*t, px as i32, py as i32)
+        })
+    }
+
+    /// How much a shown page is scaled down in the window (1 for a single page).
+    fn slot_scale(&self, runtime: &Runtime, tab: Option<TabId>, page: TabId) -> f32 {
+        let Some(view) = self.view.as_ref() else { return 1.0 };
+        let tabs = shown_tabs(runtime, tab);
+        let sizes: Vec<(u32, u32)> = tabs.iter().map(|t| page_size(runtime, *t)).collect();
+        tabs.iter().zip(view.slots(&sizes)).find(|(t, _)| **t == page).map_or(1.0, |(_, s)| s.scale)
     }
 
     fn scale(&self) -> f64 {

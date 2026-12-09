@@ -62,6 +62,8 @@ pub enum Request {
     FrameRgba { tab: TabId },
     /// The page's console errors and warnings with `seq >= since`.
     Console { tab: TabId, since: u64 },
+    /// What a step on a pair found, for the window, the viewer and the timeline.
+    PairDiff { pair: PairId, differs: bool, regions: Vec<[u32; 4]>, lines: Vec<String> },
     /// Where compare reports go: `{"dir": path, "prune": bool}` (prune: GhostPane keeps only the newest there).
     CompareRoot,
     /// Who has control: `{"agent": bool, "request": ...}`.
@@ -109,6 +111,7 @@ impl Request {
             | Request::PairTabs { .. }
             | Request::PairSetRefs { .. }
             | Request::PairRef { .. }
+            | Request::PairDiff { .. }
             | Request::CompareRoot
             | Request::Control
             | Request::HandBack
@@ -121,7 +124,10 @@ impl Request {
     /// The pair the request is about, if any.
     pub fn pair(&self) -> Option<PairId> {
         match self {
-            Request::PairTabs { pair } | Request::PairSetRefs { pair, .. } | Request::PairRef { pair, .. } => Some(*pair),
+            Request::PairTabs { pair }
+            | Request::PairSetRefs { pair, .. }
+            | Request::PairRef { pair, .. }
+            | Request::PairDiff { pair, .. } => Some(*pair),
             _ => None,
         }
     }

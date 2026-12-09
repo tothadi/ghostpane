@@ -369,6 +369,9 @@ impl Host {
                 rt.pair_ref(pair, &reference).map(|(a, b)| json!({ "a": a, "b": b }))
             }
             Request::StartReduceMotion { tab } => rt.reduce_motion(tab).map(|op| json!({ "op": op })),
+            Request::PairDiff { pair, differs, regions, lines } => {
+                rt.set_pair_diff(pair, differs, regions, lines).map(|_| Value::Null)
+            }
             Request::CompareRoot => match &self.compare_root {
                 Some((dir, prune)) => Ok(json!({ "dir": dir, "prune": prune })),
                 None => Err("this GhostPane has no directory for compare reports".into()),

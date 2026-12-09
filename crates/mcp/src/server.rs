@@ -823,6 +823,8 @@ impl Ghostpane {
         }
         diffs.extend(self.response_differences(a, b, start).await);
         diffs.extend(self.console_differences(a, b, start).await);
+        let regions = images.as_ref().map(|i| i.regions.clone()).unwrap_or_default();
+        let _ = self.call(Request::PairDiff { pair, differs: !diffs.is_empty(), regions, lines: diffs.clone() }).await;
         self.record_step(pair, step, pages, &diffs, images).await;
         if diffs.is_empty() {
             "== A and B: no differences (URL, title, pixels, outline, responses, console) ==\n".into()
