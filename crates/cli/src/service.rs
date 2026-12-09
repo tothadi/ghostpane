@@ -650,6 +650,11 @@ pub const EXIT_REPLACED: u8 = 75;
 
 /// Watches the service's binary. A package upgrade replaces it while the old process runs, and the old process
 /// can't start its helpers from the new files: the service exits and its manager starts the new binary.
+///
+/// Before it reports [`ExeChange::Replaced`], the new binary runs once (`--version`, [`first_run`]): on macOS the
+/// first launch of a newly downloaded, ad hoc signed binary by launchd was refused (AMFI "Launch Constraint
+/// Violation", 2026-12-08) and the next one, after launchd's throttle, ran. Its first launch is then ours, retried
+/// when refused, and launchd's start of the service succeeds.
 pub struct ExeWatch {
     path: PathBuf,
     id: Option<(u64, u64)>,
@@ -657,10 +662,16 @@ pub struct ExeWatch {
     pending: Option<(u64, u64)>,
     missing_since: Option<Instant>,
     next: Instant,
+    /// The new binary's first run, in a thread; it says when it's done.
+    first_run: Option<std::sync::mpsc::Receiver<()>>,
 }
 
 const EXE_CHECK: Duration = Duration::from_secs(10);
 const EXE_GONE: Duration = Duration::from_secs(120);
+/// Runs of the new binary before the service exits anyway, the pause between them, and the time one may take.
+const FIRST_RUN_TRIES: u32 = 4;
+const FIRST_RUN_PAUSE: Duration = Duration::from_secs(5);
+const FIRST_RUN_LIMIT: Duration = Duration::from_secs(10);
 
 impl ExeWatch {
     /// The path the process was started by (the unit's; macOS: the binary inside the app).
@@ -668,10 +679,16 @@ impl ExeWatch {
         let arg0 = absolute(PathBuf::from(std::env::args_os().next().unwrap_or_default()));
         let path = if arg0.is_file() { arg0 } else { std::env::current_exe().unwrap_or(arg0) };
         let id = identity(&path);
-        ExeWatch { path, id, pending: None, missing_since: None, next: Instant::now() + EXE_CHECK }
+        ExeWatch { path, id, pending: None, missing_since: None, next: Instant::now() + EXE_CHECK, first_run: None }
     }
 
     pub fn check(&mut self) -> Option<ExeChange> {
+        if let Some(done) = &self.first_run {
+            return match done.try_recv() {
+                Err(std::sync::mpsc::TryRecvError::Empty) => None,
+                _ => Some(ExeChange::Replaced),
+            };
+        }
         if Instant::now() < self.next || self.id.is_none() {
             return None;
         }
@@ -686,11 +703,85 @@ impl ExeWatch {
             return None;
         }
         if self.pending == Some(id) {
-            return Some(ExeChange::Replaced);
+            eprintln!("the ghostpane binary was replaced (an upgrade): running the new one once before exiting");
+            let (tx, rx) = std::sync::mpsc::channel();
+            let path = self.path.clone();
+            std::thread::spawn(move || {
+                match first_run(&path, FIRST_RUN_TRIES, FIRST_RUN_PAUSE, FIRST_RUN_LIMIT) {
+                    Ok(version) => eprintln!("the new binary runs: {version}"),
+                    Err(e) => eprintln!("the new binary didn't run ({e}); exiting anyway"),
+                }
+                let _ = tx.send(());
+            });
+            self.first_run = Some(rx);
+            return None;
         }
         self.pending = Some(id);
         None
     }
+}
+
+/// Runs `path --version` until it answers, up to `tries` times with `pause` between them, each run cut off after
+/// `limit`. Returns the version line, or what went wrong the last time.
+pub fn first_run(path: &Path, tries: u32, pause: Duration, limit: Duration) -> Result<String, String> {
+    let mut last = String::new();
+    for attempt in 1..=tries {
+        if attempt > 1 {
+            std::thread::sleep(pause);
+        }
+        match run_version(path, limit) {
+            Ok(version) => return Ok(version),
+            Err(e) => {
+                eprintln!("first run of the new binary, try {attempt} of {tries}: {e}");
+                last = e;
+            }
+        }
+    }
+    Err(last)
+}
+
+fn run_version(path: &Path, limit: Duration) -> Result<String, String> {
+    use std::io::Read;
+    let mut child = Command::new(path)
+        .arg("--version")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| format!("cannot start it: {e}"))?;
+    let deadline = Instant::now() + limit;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("no answer within {limit:?}"));
+            }
+            Err(e) => return Err(format!("cannot wait for it: {e}")),
+        }
+    };
+    let mut out = String::new();
+    if let Some(mut stdout) = child.stdout.take() {
+        let _ = stdout.read_to_string(&mut out);
+    }
+    let line = out.lines().next().unwrap_or("").trim().to_string();
+    if status.success() && line.starts_with("ghostpane ") {
+        Ok(line)
+    } else if status.success() {
+        Err(format!("unexpected output {line:?}"))
+    } else {
+        Err(exit_text(status))
+    }
+}
+
+fn exit_text(status: std::process::ExitStatus) -> String {
+    #[cfg(unix)]
+    if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(&status) {
+        return format!("killed by signal {signal}");
+    }
+    format!("exited with {status}")
 }
 
 /// Device and inode of the file `path` leads to (symlinks followed): a new package's binary is a new file.
@@ -703,4 +794,57 @@ fn identity(path: &Path) -> Option<(u64, u64)> {
 #[cfg(not(unix))]
 fn identity(_: &Path) -> Option<(u64, u64)> {
     None
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
+        let path = dir.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("ghostpane-first-run-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    const SHORT: Duration = Duration::from_millis(10);
+
+    // One test: tests run in threads, and a script that one thread is writing can't be started while another
+    // thread forks (the child holds the file open for writing: "Text file busy" on Linux).
+    #[test]
+    fn first_run() {
+        let dir = scratch("tests");
+        let limit = Duration::from_secs(5);
+
+        let answers = script(&dir, "answers", "echo \"ghostpane 9.9.9\"");
+        assert_eq!(super::first_run(&answers, 1, SHORT, limit), Ok("ghostpane 9.9.9".to_string()));
+
+        // Killed the first time (like AMFI's refusal), runs the second time.
+        let mark = dir.join("ran");
+        let body = format!(
+            "if [ -e '{0}' ]; then echo 'ghostpane 9.9.9'; else touch '{0}'; kill -9 $$; fi",
+            mark.display()
+        );
+        let refused_once = script(&dir, "refused-once", &body);
+        assert_eq!(super::first_run(&refused_once, 2, SHORT, limit), Ok("ghostpane 9.9.9".to_string()));
+
+        let killed = script(&dir, "killed", "kill -9 $$");
+        assert_eq!(super::first_run(&killed, 2, SHORT, limit), Err("killed by signal 9".to_string()));
+        let hangs = script(&dir, "hangs", "exec sleep 30");
+        assert_eq!(
+            super::first_run(&hangs, 1, SHORT, Duration::from_millis(200)),
+            Err("no answer within 200ms".to_string())
+        );
+        let other = script(&dir, "other", "echo hello");
+        assert_eq!(super::first_run(&other, 1, SHORT, limit), Err("unexpected output \"hello\"".to_string()));
+        assert!(super::first_run(&dir.join("missing"), 1, SHORT, SHORT).unwrap_err().starts_with("cannot start it"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

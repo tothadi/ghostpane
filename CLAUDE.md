@@ -130,8 +130,9 @@ and the CEF update workflow. Next: M5 (Windows), after the homelab RAM upgrade.
   reads `profiles/ghostpane-serve.json` and bridges stdio to `/mcp` with `ureq` (no CEF): parallel requests in
   threads, `initialize` and notifications in order, a 404 opens a new session with the agent's stored
   `initialize`, stdin EOF sends `DELETE`. `serve --service` watches its binary (device and inode, every 10 s): a
-  replaced one exits with 75 (launchd `KeepAlive.SuccessfulExit=false`, systemd `Restart=on-failure` start the new
-  one), a removed one exits with 0. Homebrew runs `uninstall launchctl:` on upgrades too (it deletes the plist), so
+  replaced one first runs the new binary once (`--version`, up to 4 tries 5 s apart, `service::first_run`), then
+  exits with 75 (launchd `KeepAlive.SuccessfulExit=false`, systemd `Restart=on-failure` start the new one); a
+  removed one exits with 0. `bench/local/service_check.sh` replaces the binary with a copy to test it. Homebrew runs `uninstall launchctl:` on upgrades too (it deletes the plist), so
   the cask only has it under `zap`. On Linux the unit runs the binary by the path it was started with (Homebrew's
   Cellar path changes with each version, `bin/ghostpane` doesn't).
 * Request contexts (one per profile) initialize asynchronously; `Runtime::open_tab` returns `NOT_READY` until
@@ -213,9 +214,10 @@ and the CEF update workflow. Next: M5 (Windows), after the homelab RAM upgrade.
   the process exits with 70, which the service's launchd agent (`KeepAlive.SuccessfulExit=false`,
   `ThrottleInterval` 10 s) or systemd unit (`Restart=on-failure`) restarts. Exiting to be restarted (70, or 75 after
   an upgrade) waits up to 10 s for Chromium's helpers first (`wait_for_children`). After an upgrade on 2026-12-08 the
-  new binary's first launch was killed by macOS ("Code Signature Invalid", "Launch Constraint Violation") and the
-  second one, 30 s later, ran; the cause isn't known yet (old helpers still running, or the first background launch of
-  a new ad-hoc signed binary).
+  new binary's first launch by launchd was killed by macOS ("Code Signature Invalid", "Launch Constraint Violation",
+  syspolicyd "cache miss") and the second one, 30 s later, ran; the 0.2.3 upgrade wasn't. The likely cause is the
+  first background launch of a newly downloaded ad-hoc signed binary, so the service runs the new binary itself
+  before it exits (above).
 * Control (`Runtime::control`): the user's click, wheel or key on the page in the window takes over
   (`user_takes_control`); the agent's queued input is cancelled (pressed buttons and keys are released) and core
   refuses agent input and navigation (`USER_IN_CONTROL`) until `hand_back` (the button, closing the window, `hide`,
