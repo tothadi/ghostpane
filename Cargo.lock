@@ -1452,6 +1452,7 @@ name = "ghostpane-viewer"
 version = "0.2.4"
 dependencies = [
  "axum",
+ "futures-util",
  "ghostpane-core",
  "jpeg-encoder",
  "serde_json",

@@ -11,16 +11,21 @@ button only B has), starts `ghostpane serve` and checks over MCP:
   - `type` and `click` on a pair reference act in both pages, along the same mouse path (shared input seed);
   - an element only one page has needs `side`; a snapshot of one tab alone makes the pair's references stale;
   - each step reports how the pages differ: outline, pixels (masks left out), responses and console errors;
+  - the remote viewer shows both pages (a frame of each, the differences) and sends the user's click to page B;
   - `goto` with a path stays on each page's origin and reports the titles that differ; `close` closes both;
   - `compare_report` writes report.html and report.json with every compared step and its images.
 """
 
+import base64
 import json
 import os
 import re
+import socket
+import struct
 import sys
 import tempfile
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "perf"))
@@ -49,7 +54,7 @@ document.addEventListener('mousemove', e => {
 VERSIONS = {
     "A": {"docs": "Docs", "extra": "<p>Beta</p>"},
     # B also asks for a response that fails, and logs an error.
-    "B": {"docs": "Documentation", "extra": "<button>Export</button>"
+    "B": {"docs": "Documentation", "extra": "<button onclick=\"document.body.dataset.exported = 'yes'\">Export</button>"
           "<script>function extra() { fetch('/missing.json'); console.error('boom'); }</script>"},
 }
 
@@ -88,6 +93,49 @@ def serve(version: str) -> int:
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     return httpd.server_address[1]
+
+
+class Viewer:
+    """The remote viewer's WebSocket: the state messages and frames it sends, and the user's input."""
+
+    def __init__(self, server):
+        self.s = socket.create_connection(("127.0.0.1", server.port), timeout=120)
+        key = base64.b64encode(os.urandom(16)).decode()
+        self.s.sendall(f"GET /view/ws?token={server.token} HTTP/1.1\r\nHost: 127.0.0.1:{server.port}\r\n"
+                    f"Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\n"
+                    f"Sec-WebSocket-Version: 13\r\n\r\n".encode())
+        head = b""
+        while b"\r\n\r\n" not in head:
+            head += self.s.recv(1)
+        assert b" 101 " in head, head
+
+    def read(self, n):
+        data = b""
+        while len(data) < n:
+            chunk = self.s.recv(n - len(data))
+            if not chunk:
+                raise SystemExit("viewer closed")
+            data += chunk
+        return data
+
+    def message(self):
+        """The next message: ("text", dict) or ("binary", bytes)."""
+        b0, b1 = self.read(2)
+        n = b1 & 0x7F
+        if n == 126:
+            n = struct.unpack(">H", self.read(2))[0]
+        elif n == 127:
+            n = struct.unpack(">Q", self.read(8))[0]
+        payload = self.read(n)
+        if b0 & 0x0F == 1:
+            return "text", json.loads(payload)
+        return "binary", payload
+
+    def send(self, m):
+        data, mask = json.dumps(m).encode(), os.urandom(4)
+        head = bytes([0x81, 0x80 | len(data)]) if len(data) < 126 else bytes([0x81, 0x80 | 126]) + struct.pack(">H", len(data))
+        self.s.sendall(head + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(data)))
+        time.sleep(0.05)
 
 
 def ok(result):
@@ -144,6 +192,35 @@ try:
     shared = len(set(paths[0]) & set(paths[1])) / min(map(len, paths))
     assert paths[0][-1] == paths[1][-1] and shared >= 0.8, moves
     print(f"same mouse path in both pages: {len(paths[0])} and {len(paths[1])} moves, {shared:.0%} shared")
+
+    # The remote viewer shows the pair: both pages with the last step's differences, a frame of each, and the
+    # user's input goes to the page it was meant for.
+    viewer = Viewer(server)
+    viewer.send({"type": "show_tab", "tab": tab_a})
+    state, frames = None, set()
+    deadline = time.time() + 20
+    while time.time() < deadline and not (state and frames == {tab_a, tab_b}):
+        kind, m = viewer.message()
+        if kind == "text" and m.get("type") == "state" and len(m.get("pages") or []) == 2:
+            state = m
+        elif kind == "binary":
+            frames.add(struct.unpack(">I", m[:4])[0])
+    assert state and frames == {tab_a, tab_b}, (state, frames)
+    assert [p["side"] for p in state["pages"]] == ["A", "B"] and state["pair"]["differs"], state
+    assert state["pair"]["regions"] and state["pair"]["lines"], state["pair"]
+    # Keep reading, like a browser: a viewer that stops reading backs up the frames and delays the user's input.
+    threading.Thread(target=lambda: [viewer.message() for _ in iter(int, 1)], daemon=True).start()
+    box = json.loads(re.search(r"<page-data[^>]*>\n(.*)\n</page-data>", ok(s.tool("eval", tab=tab_b, expression=(
+        "(() => { const r = [...document.querySelectorAll('button')].find(b => b.textContent === 'Export')"
+        ".getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()"))), re.S).group(1))
+    for kind in ("move", "down", "up"):
+        viewer.send({"type": "pointer", "kind": kind, "tab": tab_b, "x": box[0], "y": box[1]})
+    viewer.send({"type": "hand_back"})
+    time.sleep(0.5)
+    exported = ok(s.tool("eval", pair=pair, expression="document.body.dataset.exported || 'no'"))
+    assert re.findall(r'"(yes|no)"', exported) == ["no", "yes"], exported
+    viewer.s.close()
+    print("viewer: both pages and the differences; the click on B went to B")
 
     failed, text = s.tool("click", pair=pair, ref=beta)
     assert failed and "only in page A" in text and 'side "a"' in text, text

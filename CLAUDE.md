@@ -254,7 +254,12 @@ and the CEF update workflow. Next: M5 (Windows), after the homelab RAM upgrade.
 * Remote viewer (`crates/viewer`): `/view` is one embedded page (`view.html`, no build step), `/view/ws` streams
   JSON state, the timeline and JPEG frames. The main thread only publishes (`Publisher::publish`, copies into
   `tokio::watch` channels, nothing while nobody watches, frames at most every 90 ms); scaling and JPEG encoding run on
-  the server thread. Overlay and timeline are drawn by the page from the same data as the native window.
+  the server thread. Overlay and timeline are drawn by the page from the same data as the native window. A binary
+  message is the frame's tab id (4 bytes, big-endian) and the JPEG; a pair sends both pages (two frame channels),
+  and the state has `pages` (tab, side, URL, marks, viewport) and `pair` (the last step's differences). Each viewer's
+  input is read in a task of its own (`socket.split()`): in one `select!` loop the user's clicks waited behind frame
+  encoding and sending, and a click or `hand_back` arrived hundreds of milliseconds late (seen with a pair in a
+  debug build).
 * Viewer input: the page sends pointer, wheel, key and text events (CSS pixels of the tab) over the WebSocket; the
   main thread takes them from `Publisher::events` and applies them like the window's input (`send_user_step`,
   `user_takes_control`). Touch: a tap clicks, a drag scrolls. Wheel `dy` arrives in browser terms (down positive) and
