@@ -174,7 +174,13 @@ fn walk(
             if property(raw, "disabled").and_then(Value::as_bool) == Some(true) {
                 line.push_str(" [disabled]");
             }
-            if INTERACTIVE.contains(&role.as_str())
+            let has_text = !name.is_empty() || !value.is_empty();
+            let interactive = INTERACTIVE.contains(&role.as_str());
+            let named_by_content = NAMED_BY_CONTENT.contains(&role.as_str());
+            // Interactive elements get a reference, and so do the elements whose text children are left out
+            // below (a table cell, a heading): their text is visible, and sites make it clickable (a table row
+            // with a click handler), so it needs the reference its text would have had.
+            if (interactive || (named_by_content && has_text))
                 && let Some(backend) = raw["backendDOMNodeId"].as_i64()
             {
                 out.refs.push(backend);
@@ -184,8 +190,7 @@ fn walk(
             out.text.push_str(&line);
             out.text.push('\n');
             child_depth = depth + 1;
-            let has_text = !name.is_empty() || !value.is_empty();
-            child_skip_text = has_text && (NAMED_BY_CONTENT.contains(&role.as_str()) || INTERACTIVE.contains(&role.as_str()));
+            child_skip_text = has_text && (named_by_content || interactive);
         }
     } else if !printable {
         child_skip_text = skip_text;
@@ -283,11 +288,34 @@ mod tests {
         let snap = format(&tree);
         assert_eq!(
             snap.text,
-            "- heading \"Liverpool 2-1 Sunderland\" [level=1]\n- link \"Lineups\" [ref=e1]\n- textbox \"Search\" [ref=e2]\n- text: D. Szoboszlai [ref=e3]\n"
+            "- heading \"Liverpool 2-1 Sunderland\" [level=1] [ref=e1]\n- link \"Lineups\" [ref=e2]\n- textbox \"Search\" [ref=e3]\n- text: D. Szoboszlai [ref=e4]\n"
         );
-        assert_eq!(snap.refs, vec![50, 70, 80]);
-        assert_eq!(snap.labels, vec!["link \"Lineups\"", "textbox \"Search\"", "\"D. Szoboszlai\""]);
+        assert_eq!(snap.refs, vec![30, 50, 70, 80]);
+        assert_eq!(
+            snap.labels,
+            vec!["heading \"Liverpool 2-1 Sunderland\"", "link \"Lineups\"", "textbox \"Search\"", "\"D. Szoboszlai\""]
+        );
         assert!(!snap.truncated);
+    }
+
+    #[test]
+    fn table_cells_get_references() {
+        // A row clickable through a script: its cells' text is the only handle, and the cells carry it.
+        let tree = json!({"nodes": [
+            node("1", None, "RootWebArea", "Orders", &["2"], 10),
+            node("2", Some("1"), "table", "", &["3"], 20),
+            node("3", Some("2"), "row", "#1042 Acme Corp", &["4", "6"], 30),
+            node("4", Some("3"), "cell", "#1042", &["5"], 40),
+            node("5", Some("4"), "StaticText", "#1042", &[], 50),
+            node("6", Some("3"), "cell", "Acme Corp", &["7"], 60),
+            node("7", Some("6"), "StaticText", "Acme Corp", &[], 70),
+        ]});
+        let snap = format(&tree);
+        assert_eq!(
+            snap.text,
+            "- table\n  - row \"#1042 Acme Corp\"\n    - cell \"#1042\" [ref=e1]\n    - cell \"Acme Corp\" [ref=e2]\n"
+        );
+        assert_eq!(snap.refs, vec![40, 60]);
     }
 
     const PAGE: &str = "\
