@@ -216,7 +216,11 @@ and the CEF update workflow. Next: M5 (Windows), after the homelab RAM upgrade.
   `TexturesDelta` is applied: clear it after uploading, or the process panics.
 * Window layout: tab strip on top (`TOP_BAR`), timeline on the right (`TIMELINE_WIDTH`), the page in the rest
   (`View::page_rect`, CSS pixels). The tab's viewport follows the page rectangle, not the window, and the user's
-  mouse is mapped into it; events go to egui first and reach the page only when they are over it.
+  mouse is mapped into it; events go to egui first and reach the page only when they are over it. A tab of a pair
+  shows the pair: `View::slots` puts page A and B side by side under their labels, each scaled down to fit; their
+  viewports are never fitted to the window (both must stay alike), so the user's mouse is mapped through the slot's
+  scale (`WindowHost::page_point`), and keys go to the page last clicked. The last step's `PairDiff` regions are
+  framed over both pages (the "Differences" switch), and timeline entries carry `Action::differs`.
 * The timeline lives in core (`Runtime::begin_action` / `end_action`); the MCP server opens one entry per tool call
   (`Ghostpane::begin` / `end`), and references are named from the last snapshot (`Runtime::ref_label`).
 * Event loop (`crates/cli/src/driver.rs`): with a display, winit runs the loop (`run_app_on_demand`) and wakes the

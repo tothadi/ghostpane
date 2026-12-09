@@ -112,6 +112,8 @@ pub struct Action {
     pub reason: Option<String>,
     /// `None` while running, then `Ok` or the error.
     pub outcome: Option<Result<(), String>>,
+    /// A step on a pair (compare mode): whether its pages differed afterwards.
+    pub differs: Option<bool>,
 }
 
 /// The timeline keeps this many actions.
@@ -151,6 +153,20 @@ pub struct Pair {
     refs: Vec<(Option<usize>, Option<usize>)>,
     /// The tabs' snapshot counts when `refs` were made.
     refs_of: (u64, u64),
+    /// What the pair's last compared step found (the window and the viewer show it).
+    pub diff: Option<PairDiff>,
+}
+
+/// What a step on a pair found when it compared the pages.
+#[derive(Clone, Debug, Default)]
+pub struct PairDiff {
+    /// Counts up with every compared step.
+    pub seq: u64,
+    pub differs: bool,
+    /// Regions of differing pixels (x, y, width, height; CSS pixels of the pages).
+    pub regions: Vec<[u32; 4]>,
+    /// What differs, one line each.
+    pub lines: Vec<String>,
 }
 
 /// A pair reference resolved: the reference in page A and the one in page B (`None` where the page
@@ -336,7 +352,7 @@ impl Runtime {
         let id = self.next_action;
         self.next_action += 1;
         let reason = reason.map(|r| r.trim().to_string()).filter(|r| !r.is_empty());
-        self.timeline.push(Action { id, tab, at: Instant::now(), tool: tool.into(), detail, reason, outcome: None });
+        self.timeline.push(Action { id, tab, at: Instant::now(), tool: tool.into(), detail, reason, outcome: None, differs: None });
         if self.timeline.len() > TIMELINE_MAX {
             self.timeline.remove(0);
         }
@@ -584,7 +600,7 @@ impl Runtime {
         }
         let id = self.next_pair;
         self.next_pair += 1;
-        self.pairs.insert(id, Pair { id, a, b, refs: Vec::new(), refs_of: (u64::MAX, u64::MAX) });
+        self.pairs.insert(id, Pair { id, a, b, refs: Vec::new(), refs_of: (u64::MAX, u64::MAX), diff: None });
         Ok(id)
     }
 
@@ -634,6 +650,25 @@ impl Runtime {
             .and_then(|i| p.refs.get(i).copied())
             .ok_or_else(|| format!("unknown reference {reference} (take a snapshot of the pair first)"))?;
         Ok((a.map(|n| format!("e{n}")), b.map(|n| format!("e{n}"))))
+    }
+
+    /// Notes what a step on the pair found: the window and the viewer show it, and the step's running entries in the
+    /// timeline (one per tab) are marked as differing or not.
+    pub fn set_pair_diff(&mut self, pair: PairId, differs: bool, regions: Vec<[u32; 4]>, lines: Vec<String>) -> Result<(), String> {
+        let (a, b) = {
+            let p = self.pair(pair)?;
+            (p.a, p.b)
+        };
+        let p = self.pairs.get_mut(&pair).ok_or_else(|| format!("no pair {pair}"))?;
+        let seq = p.diff.as_ref().map_or(1, |d| d.seq + 1);
+        p.diff = Some(PairDiff { seq, differs, regions, lines });
+        for tab in [a, b] {
+            if let Some(action) = self.timeline.iter_mut().rev().find(|x| x.tab == Some(tab) && x.outcome.is_none()) {
+                action.differs = Some(differs);
+            }
+        }
+        self.timeline_seq += 1;
+        Ok(())
     }
 
     /// Lets the page know the user prefers reduced motion (`prefers-reduced-motion: reduce`, in-process

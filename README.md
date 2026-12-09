@@ -211,6 +211,10 @@ ports). After every step on a pair, GhostPane compares the pages and the result 
 - the step's responses (requests only one page made, and statuses that differ) and the console errors and warnings
   only one page logged (read in the browser process, which the page can't see).
 
+In the window (`show` on a tab of the pair), page A and page B stand side by side, each scaled to fit, with the
+agent's pointer on both. The regions where the last step's pixels differed are framed in red (the "Differences"
+switch), the top bar says whether A and B differ, and the timeline marks each step that left them different. The
+user can take over either page: the mouse acts on the page it is over, keys go to the page clicked last.
 `compare_check` compares the pages without acting. `compare_report` writes the pair's report, also after `close`:
 a `report.html` that opens from disk (no scripts, nothing from elsewhere) and a `report.json`, next to each step's
 screenshots of page A and B (JPEG) and an image of the differing pixels with their regions framed (PNG). The images
