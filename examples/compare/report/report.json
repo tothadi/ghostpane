@@ -1,0 +1,704 @@
+{
+  "pair": 1,
+  "opened": "2026-12-09T16-37-57Z",
+  "url_a": "http://127.0.0.1:8601/",
+  "url_b": "http://127.0.0.1:8602/",
+  "steps": [
+    {
+      "n": 1,
+      "at_ms": 1968,
+      "tool": "compare_open",
+      "detail": "http://127.0.0.1:8601/ | http://127.0.0.1:8602/",
+      "reason": "Open before/after builds side by side",
+      "url_a": "http://127.0.0.1:8601/",
+      "url_b": "http://127.0.0.1:8602/",
+      "title_a": "Orders · Northwind Supply",
+      "title_b": "Orders · Northwind Supply",
+      "differences": [
+        "pixels: 1.41% of the viewport differs, in 15 regions (x,y w×h): 24,90 481×196; 373,304 76×96; 174,304 74×94; 575,191 62×95; 954,104 96×54 and 10 more",
+        "outline: 6 changed, 0 only in A, 0 only in B",
+        "  changed: button \"Export CSV\" → button \"Export\"",
+        "  changed: cell \"2026-12-01\" → cell \"12/1/2026\"",
+        "  changed: cell \"2026-12-02\" → cell \"12/2/2026\"",
+        "  changed: cell \"2026-12-03\" → cell \"12/3/2026\"",
+        "  changed: cell \"2026-12-04\" → cell \"12/4/2026\"",
+        "  changed: cell \"2026-12-05\" → cell \"12/5/2026\"",
+        "responses: 2 differ",
+        "  only in A: GET /api/orders.json?q=&status= 200",
+        "  only in B: GET /api/orders.json?query=&status= 200"
+      ],
+      "pixels": 0.0140546875,
+      "regions": [
+        [
+          24,
+          90,
+          481,
+          196
+        ],
+        [
+          373,
+          304,
+          76,
+          96
+        ],
+        [
+          174,
+          304,
+          74,
+          94
+        ],
+        [
+          575,
+          191,
+          62,
+          95
+        ],
+        [
+          954,
+          104,
+          96,
+          54
+        ],
+        [
+          849,
+          304,
+          53,
+          94
+        ],
+        [
+          373,
+          228,
+          76,
+          58
+        ],
+        [
+          38,
+          304,
+          40,
+          94
+        ],
+        [
+          582,
+          308,
+          55,
+          54
+        ],
+        [
+          849,
+          228,
+          53,
+          56
+        ],
+        [
+          26,
+          23,
+          129,
+          17
+        ],
+        [
+          38,
+          228,
+          39,
+          56
+        ],
+        [
+          181,
+          23,
+          130,
+          14
+        ],
+        [
+          582,
+          384,
+          38,
+          16
+        ],
+        [
+          757,
+          191,
+          33,
+          18
+        ]
+      ],
+      "image_a": "step-001-a.jpg",
+      "image_b": "step-001-b.jpg",
+      "image_diff": "step-001-diff.png"
+    },
+    {
+      "n": 2,
+      "at_ms": 8552,
+      "tool": "type",
+      "detail": "e5 \"Acme\" + enter",
+      "reason": "Search for customer Acme",
+      "url_a": "http://127.0.0.1:8601/",
+      "url_b": "http://127.0.0.1:8602/",
+      "title_a": "Orders · Northwind Supply",
+      "title_b": "Orders · Northwind Supply",
+      "differences": [
+        "pixels: 1.45% of the viewport differs, in 15 regions (x,y w×h): 24,90 481×196; 373,304 76×96; 174,304 74×94; 575,191 62×95; 954,104 96×54 and 10 more",
+        "outline: 6 changed, 0 only in A, 0 only in B",
+        "  changed: button \"Export CSV\" → button \"Export\"",
+        "  changed: cell \"2026-12-01\" → cell \"12/1/2026\"",
+        "  changed: cell \"2026-12-02\" → cell \"12/2/2026\"",
+        "  changed: cell \"2026-12-03\" → cell \"12/3/2026\"",
+        "  changed: cell \"2026-12-04\" → cell \"12/4/2026\"",
+        "  changed: cell \"2026-12-05\" → cell \"12/5/2026\""
+      ],
+      "pixels": 0.01453515625,
+      "regions": [
+        [
+          24,
+          90,
+          481,
+          196
+        ],
+        [
+          373,
+          304,
+          76,
+          96
+        ],
+        [
+          174,
+          304,
+          74,
+          94
+        ],
+        [
+          575,
+          191,
+          62,
+          95
+        ],
+        [
+          954,
+          104,
+          96,
+          54
+        ],
+        [
+          849,
+          304,
+          53,
+          94
+        ],
+        [
+          373,
+          228,
+          76,
+          58
+        ],
+        [
+          38,
+          304,
+          40,
+          94
+        ],
+        [
+          582,
+          308,
+          55,
+          54
+        ],
+        [
+          849,
+          228,
+          53,
+          56
+        ],
+        [
+          26,
+          23,
+          129,
+          17
+        ],
+        [
+          38,
+          228,
+          39,
+          56
+        ],
+        [
+          181,
+          23,
+          130,
+          14
+        ],
+        [
+          582,
+          384,
+          38,
+          16
+        ],
+        [
+          757,
+          191,
+          33,
+          18
+        ]
+      ],
+      "image_a": "step-002-a.jpg",
+      "image_b": "step-002-b.jpg",
+      "image_diff": "step-002-diff.png"
+    },
+    {
+      "n": 3,
+      "at_ms": 14937,
+      "tool": "click",
+      "detail": "e10",
+      "reason": "Run the Acme search",
+      "url_a": "http://127.0.0.1:8601/",
+      "url_b": "http://127.0.0.1:8602/",
+      "title_a": "Orders · Northwind Supply",
+      "title_b": "Orders · Northwind Supply",
+      "differences": [
+        "pixels: 1.21% of the viewport differs, in 19 regions (x,y w×h): 24,90 481×196; 575,191 62×95; 954,104 96×54; 373,228 76×58; 178,312 70×48 and 14 more",
+        "outline: 3 changed, 0 only in A, 18 only in B",
+        "  changed: button \"Export CSV\" → button \"Export\"",
+        "  changed: cell \"2026-12-01\" → cell \"12/1/2026\"",
+        "  only in B: cell \"#1043\"",
+        "  only in B: cell \"Globex\"",
+        "  only in B: cell \"12/2/2026\"",
+        "  only in B: cell \"open\"",
+        "  only in B: cell \"342.50\"",
+        "  only in B: row",
+        "  changed: cell \"2026-12-03\" → cell \"12/3/2026\"",
+        "  only in B: row",
+        "  only in B: cell \"#1045\"",
+        "  only in B: cell \"Initech\"",
+        "  … and 9 more",
+        "responses: 2 differ",
+        "  only in A: GET /api/orders.json?q=Acme&status= 200",
+        "  only in B: GET /api/orders.json?query=Acme&status= 200"
+      ],
+      "pixels": 0.012095703125,
+      "regions": [
+        [
+          24,
+          90,
+          481,
+          196
+        ],
+        [
+          575,
+          191,
+          62,
+          95
+        ],
+        [
+          954,
+          104,
+          96,
+          54
+        ],
+        [
+          373,
+          228,
+          76,
+          58
+        ],
+        [
+          178,
+          312,
+          70,
+          48
+        ],
+        [
+          384,
+          312,
+          63,
+          50
+        ],
+        [
+          849,
+          228,
+          53,
+          56
+        ],
+        [
+          849,
+          312,
+          53,
+          48
+        ],
+        [
+          26,
+          23,
+          129,
+          17
+        ],
+        [
+          38,
+          228,
+          39,
+          56
+        ],
+        [
+          582,
+          316,
+          44,
+          46
+        ],
+        [
+          38,
+          312,
+          39,
+          48
+        ],
+        [
+          181,
+          23,
+          130,
+          14
+        ],
+        [
+          384,
+          388,
+          63,
+          12
+        ],
+        [
+          757,
+          191,
+          33,
+          18
+        ],
+        [
+          179,
+          388,
+          55,
+          10
+        ],
+        [
+          857,
+          388,
+          45,
+          10
+        ],
+        [
+          38,
+          388,
+          39,
+          10
+        ],
+        [
+          582,
+          392,
+          27,
+          8
+        ]
+      ],
+      "image_a": "step-003-a.jpg",
+      "image_b": "step-003-b.jpg",
+      "image_diff": "step-003-diff.png"
+    },
+    {
+      "n": 4,
+      "at_ms": 23499,
+      "tool": "click",
+      "detail": "e17",
+      "reason": "Open first result, order #1042",
+      "url_a": "http://127.0.0.1:8601/",
+      "url_b": "http://127.0.0.1:8602/",
+      "title_a": "Orders · Northwind Supply",
+      "title_b": "Orders · Northwind Supply",
+      "differences": [
+        "pixels: 1.26% of the viewport differs, in 19 regions (x,y w×h): 24,90 481×196; 954,104 228×83; 575,191 62×95; 373,228 76×58; 178,312 70×48 and 14 more",
+        "outline: 5 changed, 2 only in A, 18 only in B",
+        "  changed: button \"Export CSV\" → button \"Export\"",
+        "  changed: cell \"2026-12-01\" → cell \"12/1/2026\"",
+        "  only in B: cell \"#1043\"",
+        "  only in B: cell \"Globex\"",
+        "  only in B: cell \"12/2/2026\"",
+        "  only in B: cell \"open\"",
+        "  only in B: cell \"342.50\"",
+        "  only in B: row",
+        "  changed: cell \"2026-12-03\" → cell \"12/3/2026\"",
+        "  only in B: row",
+        "  only in B: cell \"#1045\"",
+        "  only in B: cell \"Initech\"",
+        "  … and 13 more",
+        "responses: 2 differ",
+        "  only in A: GET /api/orders/1042.json 200",
+        "  only in B: GET /api/order/1042.json 404",
+        "console: 1 message only one page logged",
+        "  B error: Failed to load order 1042: HTTP 404"
+      ],
+      "pixels": 0.01255859375,
+      "regions": [
+        [
+          24,
+          90,
+          481,
+          196
+        ],
+        [
+          954,
+          104,
+          228,
+          83
+        ],
+        [
+          575,
+          191,
+          62,
+          95
+        ],
+        [
+          373,
+          228,
+          76,
+          58
+        ],
+        [
+          178,
+          312,
+          70,
+          48
+        ],
+        [
+          384,
+          312,
+          63,
+          50
+        ],
+        [
+          849,
+          228,
+          53,
+          56
+        ],
+        [
+          849,
+          312,
+          53,
+          48
+        ],
+        [
+          26,
+          23,
+          129,
+          17
+        ],
+        [
+          38,
+          228,
+          39,
+          56
+        ],
+        [
+          582,
+          316,
+          44,
+          46
+        ],
+        [
+          38,
+          312,
+          39,
+          48
+        ],
+        [
+          181,
+          23,
+          130,
+          14
+        ],
+        [
+          384,
+          388,
+          63,
+          12
+        ],
+        [
+          757,
+          191,
+          33,
+          18
+        ],
+        [
+          179,
+          388,
+          55,
+          10
+        ],
+        [
+          857,
+          388,
+          45,
+          10
+        ],
+        [
+          38,
+          388,
+          39,
+          10
+        ],
+        [
+          582,
+          392,
+          27,
+          8
+        ]
+      ],
+      "image_a": "step-004-a.jpg",
+      "image_b": "step-004-b.jpg",
+      "image_diff": "step-004-diff.png"
+    },
+    {
+      "n": 5,
+      "at_ms": 29658,
+      "tool": "click",
+      "detail": "e11",
+      "reason": "Export the orders",
+      "url_a": "http://127.0.0.1:8601/",
+      "url_b": "http://127.0.0.1:8602/",
+      "title_a": "Orders · Northwind Supply",
+      "title_b": "Orders · Northwind Supply",
+      "differences": [
+        "pixels: 1.31% of the viewport differs, in 20 regions (x,y w×h): 24,90 481×196; 954,104 228×83; 25,308 128×52; 575,191 62×95; 373,228 76×58 and 15 more",
+        "outline: 5 changed, 2 only in A, 18 only in B",
+        "  changed: button \"Export CSV\" → button \"Export\"",
+        "  changed: cell \"2026-12-01\" → cell \"12/1/2026\"",
+        "  only in B: cell \"#1043\"",
+        "  only in B: cell \"Globex\"",
+        "  only in B: cell \"12/2/2026\"",
+        "  only in B: cell \"open\"",
+        "  only in B: cell \"342.50\"",
+        "  only in B: row",
+        "  changed: cell \"2026-12-03\" → cell \"12/3/2026\"",
+        "  only in B: row",
+        "  only in B: cell \"#1045\"",
+        "  only in B: cell \"Initech\"",
+        "  … and 13 more"
+      ],
+      "pixels": 0.0131103515625,
+      "regions": [
+        [
+          24,
+          90,
+          481,
+          196
+        ],
+        [
+          954,
+          104,
+          228,
+          83
+        ],
+        [
+          25,
+          308,
+          128,
+          52
+        ],
+        [
+          575,
+          191,
+          62,
+          95
+        ],
+        [
+          373,
+          228,
+          76,
+          58
+        ],
+        [
+          178,
+          312,
+          70,
+          48
+        ],
+        [
+          384,
+          312,
+          63,
+          50
+        ],
+        [
+          849,
+          228,
+          53,
+          56
+        ],
+        [
+          849,
+          312,
+          53,
+          48
+        ],
+        [
+          26,
+          23,
+          129,
+          17
+        ],
+        [
+          38,
+          228,
+          39,
+          56
+        ],
+        [
+          582,
+          316,
+          44,
+          46
+        ],
+        [
+          181,
+          23,
+          130,
+          14
+        ],
+        [
+          25,
+          430,
+          128,
+          12
+        ],
+        [
+          384,
+          388,
+          63,
+          12
+        ],
+        [
+          757,
+          191,
+          33,
+          18
+        ],
+        [
+          179,
+          388,
+          55,
+          10
+        ],
+        [
+          857,
+          388,
+          45,
+          10
+        ],
+        [
+          38,
+          388,
+          39,
+          10
+        ],
+        [
+          582,
+          392,
+          27,
+          8
+        ]
+      ],
+      "image_a": "step-005-a.jpg",
+      "image_b": "step-005-b.jpg",
+      "image_diff": "step-005-diff.png"
+    }
+  ],
+  "steps_dropped": 0
+}

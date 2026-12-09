@@ -20,8 +20,10 @@ You can take over at any moment and hand control back.
 > clicks, a timeline of its steps, takeover and hand-back, and `handoff` when the agent needs you, with webhook
 > notifications. Runs can be recorded and replayed, and domain rules decide which sites pages may reach. Releases
 > install through Homebrew, a `.deb` or a tarball; a background service shares one browser between agents, each with
-> its own tabs, and a Claude Code plugin connects Claude to it. Windows is next (see [Roadmap](#roadmap)).
-> See [examples/sofascore](examples/sofascore/) for an agent run end to end.
+> its own tabs, and a Claude Code plugin connects Claude to it. Compare mode (0.3) drives two builds of a UI side by
+> side and reports what differs after every step. Windows is next (see [Roadmap](#roadmap)).
+> See [examples/sofascore](examples/sofascore/) for an agent run end to end, and
+> [examples/compare](examples/compare/) for an agent comparing two builds after an upgrade.
 
 ## Why
 
@@ -190,7 +192,7 @@ without a desktop, `loginctl enable-linger` keeps the service running without a 
 per directory. `snapshot` takes `find` to return only the matching lines of a large page (with their ancestors
 and contents; `a|b` finds either), and references stay those of the whole outline.
 
-**Compare mode** (in progress for 0.3) drives two versions of a UI side by side, e.g. the build before and after a
+**Compare mode** ([example](examples/compare/)) drives two versions of a UI side by side, e.g. the build before and after a
 dependency upgrade, or a page before and after a migration to another framework. `compare_open(url_a, url_b)` opens
 page A and page B as a pair: two tabs with the same viewport, the same random seed for the human-like input (the same
 mouse paths and timing) and `prefers-reduced-motion: reduce` (`reduce_motion`, on by default), so animations don't
@@ -307,6 +309,7 @@ Planned: a one-shot `fetch` with extraction.
 | **M2** Window UI ✅ | Show and hide on running sessions, overlay, action timeline, takeover and hand-back. |
 | **M3** Remote viewer and MCP over HTTP ✅ | MCP over HTTP; live view in a browser for headless servers, with takeover and `handoff`; handoff notifications (webhook); recording and replay; domain allow and deny lists with approval for new domains, and a request log. |
 | **M4** Packaging and CI ✅ | CI on every push (macOS and Linux). Release binaries of the standard variant on GitHub: macOS through a Homebrew tap (ad-hoc signed), Linux as a `.deb` (sets up Chromium's sandbox), an AUR package (`ghostpane-bin`), a Homebrew formula and a tarball (rpath, `.desktop` file and icon; one package for desktops and servers). Tabs owned by the agent that opened them, with an idle timeout; a local service (`ghostpane service`, launchd or systemd) that agents share, and a Claude Code plugin with a skill. CEF update workflow. |
+| **Compare mode** ✅ (0.3) | Two builds of a UI as a pair (`compare_open`): the same actions in both pages at once with the same human-like input, paired outlines with one reference per element, the differences after every step (pixels, outline, responses, console), a report with the step images (`compare_report`), and both pages side by side in the window and the viewer. Everything is built into GhostPane, with no external tools. |
 | **M5** Windows | The port (CEF start-up, the app folder, display information, the window and takeover), a package with `ghostpane.exe`, and CI on Windows x64. Waits for a Windows test machine. |
 | **M6** Own apt repository | A signed apt repository, so `apt upgrade` brings new versions. |
 | **M7** Codecs build | Patches for a custom CEF with proprietary codecs (Google Chrome client-hint brands, media permissions that prompt instead of deny), a `codecs` build switch in GhostPane, a local build and test against installed Chrome (fingerprint, H.264/AAC playback), and tested build instructions. Never released (codec patent licensing); a Linux build needs a machine with 16 GB or more of RAM. |
