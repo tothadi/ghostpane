@@ -5,6 +5,7 @@
 //! input scheduler. Everything here runs on the CEF UI thread (the main thread): callers drive the
 //! runtime with [`Runtime::tick`] after every round of the engine's message loop.
 
+pub mod compare;
 mod ops;
 mod snapshot;
 
@@ -35,6 +36,7 @@ use std::time::{Duration, Instant};
 
 pub type SessionId = u32;
 pub type TabId = BrowserKey;
+pub type PairId = u32;
 
 /// What the runtime reports after each tick.
 #[derive(Debug)]
@@ -132,8 +134,27 @@ pub struct Tab {
     /// Backend DOM node ids of the last snapshot's references, and their names for people.
     refs: Vec<i64>,
     ref_labels: Vec<String>,
+    /// Counts the tab's snapshots: a pair's references are valid while both tabs' counts are those of
+    /// the pair's snapshot.
+    snapshots: u64,
     marks: AgentMarks,
 }
+
+/// Two tabs in compare mode: page A and page B, driven with the same actions.
+#[derive(Clone, Debug)]
+pub struct Pair {
+    pub id: PairId,
+    pub a: TabId,
+    pub b: TabId,
+    /// What the pair's reference `e{n}` means in A and in B (`refs[n - 1]`, reference numbers).
+    refs: Vec<(Option<usize>, Option<usize>)>,
+    /// The tabs' snapshot counts when `refs` were made.
+    refs_of: (u64, u64),
+}
+
+/// A pair reference resolved: the reference in page A and the one in page B (`None` where the page
+/// doesn't have the element).
+pub type PairRef = (Option<String>, Option<String>);
 
 impl Tab {
     pub fn page(&self) -> &Rc<PageState> {
@@ -181,6 +202,8 @@ pub struct Runtime {
     control: Control,
     /// Domain rules and the request log (`None`: no checks, no log).
     policy: Option<Arc<Policy>>,
+    pairs: BTreeMap<PairId, Pair>,
+    next_pair: PairId,
 }
 
 impl Runtime {
@@ -205,6 +228,8 @@ impl Runtime {
             timeline_seq: 0,
             control: Control::Agent,
             policy: None,
+            pairs: BTreeMap::new(),
+            next_pair: 1,
         }
     }
 
@@ -462,6 +487,7 @@ impl Runtime {
                 _devtools: devtools,
                 refs: Vec::new(),
                 ref_labels: Vec::new(),
+                snapshots: 0,
                 marks: AgentMarks::default(),
             },
         );
@@ -533,6 +559,94 @@ impl Runtime {
             host.was_resized();
         }
         Ok(())
+    }
+
+    // --- pairs (compare mode) -----------------------------------------------------------------
+
+    /// Makes tabs `a` and `b` a pair: their input gets the same random seed, so the same actions move
+    /// the mouse and type alike in both. A tab is in one pair at most.
+    pub fn open_pair(&mut self, a: TabId, b: TabId) -> Result<PairId, String> {
+        if a == b {
+            return Err("a pair needs two different tabs".into());
+        }
+        self.tab(a)?;
+        self.tab(b)?;
+        if let Some(p) = self.pairs.values().find(|p| [p.a, p.b].iter().any(|t| *t == a || *t == b)) {
+            return Err(format!("tab {} is already in pair {}", if p.a == a || p.b == a { a } else { b }, p.id));
+        }
+        let seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0x2545_f491_4f6c_dd1d);
+        for tab in [a, b] {
+            self.tab_mut(tab)?.sched.set_seed(seed);
+        }
+        let id = self.next_pair;
+        self.next_pair += 1;
+        self.pairs.insert(id, Pair { id, a, b, refs: Vec::new(), refs_of: (u64::MAX, u64::MAX) });
+        Ok(id)
+    }
+
+    /// An open pair; it ends when one of its tabs closes.
+    pub fn pair(&self, pair: PairId) -> Result<&Pair, String> {
+        let p = self.pairs.get(&pair).ok_or_else(|| format!("no pair {pair} (a pair ends when one of its tabs closes)"))?;
+        for tab in [p.a, p.b] {
+            if self.tab(tab).is_err() {
+                return Err(format!("pair {pair} ended: its tab {tab} was closed"));
+            }
+        }
+        Ok(p)
+    }
+
+    pub fn pairs(&self) -> impl Iterator<Item = &Pair> {
+        self.pairs.values().filter(|p| self.tab(p.a).is_ok() && self.tab(p.b).is_ok())
+    }
+
+    /// The pair a tab belongs to.
+    pub fn pair_of(&self, tab: TabId) -> Option<PairId> {
+        self.pairs().find(|p| p.a == tab || p.b == tab).map(|p| p.id)
+    }
+
+    /// Sets the pair's references from its tabs' latest snapshots (see [`compare::pair_outlines`]).
+    pub fn set_pair_refs(&mut self, pair: PairId, refs: Vec<(Option<usize>, Option<usize>)>) -> Result<(), String> {
+        let (a, b) = {
+            let p = self.pair(pair)?;
+            (p.a, p.b)
+        };
+        let refs_of = (self.tab(a)?.snapshots, self.tab(b)?.snapshots);
+        let p = self.pairs.get_mut(&pair).ok_or_else(|| format!("no pair {pair}"))?;
+        p.refs = refs;
+        p.refs_of = refs_of;
+        Ok(())
+    }
+
+    /// What pair reference `e12` means in A and in B.
+    pub fn pair_ref(&self, pair: PairId, reference: &str) -> Result<PairRef, String> {
+        let p = self.pair(pair)?;
+        if (self.tab(p.a)?.snapshots, self.tab(p.b)?.snapshots) != p.refs_of {
+            return Err(format!("pair {pair} has no current snapshot (one of its tabs was snapshotted alone): take a snapshot of the pair"));
+        }
+        let (a, b) = reference
+            .strip_prefix('e')
+            .and_then(|n| n.parse::<usize>().ok())
+            .and_then(|n| n.checked_sub(1))
+            .and_then(|i| p.refs.get(i).copied())
+            .ok_or_else(|| format!("unknown reference {reference} (take a snapshot of the pair first)"))?;
+        Ok((a.map(|n| format!("e{n}")), b.map(|n| format!("e{n}"))))
+    }
+
+    /// Lets the page know the user prefers reduced motion (`prefers-reduced-motion: reduce`, in-process
+    /// DevTools emulation), so animations don't make two pages differ. The page can observe it: compare
+    /// mode uses it on its own tabs only.
+    pub fn reduce_motion(&mut self, tab: TabId) -> Result<OpId, String> {
+        self.start(
+            tab,
+            ops::Next::Call(
+                "Emulation.setEmulatedMedia",
+                serde_json::json!({ "features": [{ "name": "prefers-reduced-motion", "value": "reduce" }] }),
+                Box::new(|_, _, r| ops::Next::Done(r.map(|_| OpOutput::Value(serde_json::Value::Null)))),
+            ),
+        )
     }
 
     // --- input -------------------------------------------------------------------------------
@@ -688,6 +802,8 @@ impl Runtime {
         self.tabs.retain(|_, t| !t.page.closed.get());
         let tabs = &self.tabs;
         self.sessions.retain(|id, s| !s.closing || tabs.values().any(|t| t.session == *id));
+        // A pair goes once both its tabs are gone (until then `pair` says which one closed).
+        self.pairs.retain(|_, p| tabs.contains_key(&p.a) || tabs.contains_key(&p.b));
         self.expire_calls();
     }
 

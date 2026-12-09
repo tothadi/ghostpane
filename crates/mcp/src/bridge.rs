@@ -8,6 +8,7 @@ use std::sync::mpsc;
 use tokio::sync::oneshot;
 
 pub type TabId = u32;
+pub type PairId = u32;
 pub type Reply = Result<Value, String>;
 /// One MCP client (a stdio connection or an HTTP session): the tabs it opens are its own.
 pub type ClientId = u64;
@@ -29,8 +30,8 @@ pub enum Request {
     Scroll { tab: TabId, dx: i32, dy: i32 },
     /// URL, title, input idle, and whether a navigation started `since_ms` ago has settled.
     Status { tab: TabId, since_ms: u64 },
-    /// Captured responses of the tab's session with `id >= since`.
-    NetList { tab: TabId, since: usize, url_contains: Option<String>, limit: usize },
+    /// Captured responses of the tab's session with `id >= since` (with `own`, only the tab's own).
+    NetList { tab: TabId, since: usize, url_contains: Option<String>, limit: usize, own: bool },
     NetGet { tab: TabId, id: usize },
     Screenshot { tab: TabId },
     Tabs,
@@ -45,6 +46,16 @@ pub enum Request {
         reason: Option<String>,
     },
     ActionEnd { id: u64, error: Option<String> },
+    /// Makes two tabs a pair (compare mode); replies with the pair id.
+    PairOpen { a: TabId, b: TabId },
+    /// The pair's tabs: `{"a": tab, "b": tab}`.
+    PairTabs { pair: PairId },
+    /// The pair's references from its tabs' latest snapshots (reference numbers in A and B).
+    PairSetRefs { pair: PairId, refs: Vec<(Option<usize>, Option<usize>)> },
+    /// What a pair reference means: `{"a": "e12" | null, "b": ...}`.
+    PairRef { pair: PairId, reference: String },
+    /// `prefers-reduced-motion: reduce` for a tab of a pair (an operation).
+    StartReduceMotion { tab: TabId },
     /// Who has control: `{"agent": bool, "request": ...}`.
     Control,
     /// Control goes back to the agent (a handoff timed out).
@@ -76,17 +87,30 @@ impl Request {
             | Request::NetList { tab, .. }
             | Request::NetGet { tab, .. }
             | Request::Screenshot { tab }
+            | Request::StartReduceMotion { tab }
             | Request::Close { tab } => Some(*tab),
             Request::ActionBegin { tab, .. } | Request::Show { tab } | Request::Handoff { tab, .. } => *tab,
             Request::OpenTab { .. }
             | Request::PollOp { .. }
             | Request::Tabs
             | Request::ActionEnd { .. }
+            | Request::PairOpen { .. }
+            | Request::PairTabs { .. }
+            | Request::PairSetRefs { .. }
+            | Request::PairRef { .. }
             | Request::Control
             | Request::HandBack
             | Request::Hide
             | Request::ClientGone
             | Request::Shutdown => None,
+        }
+    }
+
+    /// The pair the request is about, if any.
+    pub fn pair(&self) -> Option<PairId> {
+        match self {
+            Request::PairTabs { pair } | Request::PairSetRefs { pair, .. } | Request::PairRef { pair, .. } => Some(*pair),
+            _ => None,
         }
     }
 }

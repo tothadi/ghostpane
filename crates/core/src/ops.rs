@@ -61,6 +61,7 @@ impl Runtime {
                         Some(t) => {
                             t.refs = snap.refs;
                             t.ref_labels = snap.labels;
+                            t.snapshots += 1;
                         }
                         None => return Next::Done(Err(format!("no tab {tab}"))),
                     }
@@ -138,7 +139,7 @@ impl Runtime {
             .ok_or_else(|| format!("unknown reference {reference} (take a snapshot first)"))
     }
 
-    fn start(&mut self, tab: TabId, first: Next) -> Result<OpId, String> {
+    pub(crate) fn start(&mut self, tab: TabId, first: Next) -> Result<OpId, String> {
         self.tab(tab)?;
         let op = self.next_op;
         self.next_op += 1;
