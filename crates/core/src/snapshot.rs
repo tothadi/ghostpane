@@ -195,6 +195,56 @@ fn walk(
     }
 }
 
+/// The lines of an outline ([`Snapshot::text`]) that contain `find` (case-insensitive; `a|b` finds either), each
+/// with its ancestors for context and its subtree (finding a dialog shows what's in it). References are the full
+/// snapshot's, so they stay valid. Returns the kept lines and how many lines matched.
+pub fn filter(text: &str, find: &str) -> (String, usize) {
+    let terms: Vec<String> =
+        find.split('|').map(|t| t.trim().to_lowercase()).filter(|t| !t.is_empty()).collect();
+    let lines: Vec<&str> = text.lines().collect();
+    let depth = |line: &str| (line.len() - line.trim_start_matches(' ').len()) / 2;
+    let mut keep = vec![false; lines.len()];
+    let mut matched = 0;
+    for (i, line) in lines.iter().enumerate() {
+        let lower = line.to_lowercase();
+        if terms.is_empty() || !terms.iter().any(|t| lower.contains(t.as_str())) {
+            continue;
+        }
+        matched += 1;
+        let own = depth(line);
+        // Ancestors: the nearest line above at each smaller depth; a kept one has its own ancestors kept already.
+        let mut wanted = own;
+        for j in (0..i).rev() {
+            if wanted == 0 {
+                break;
+            }
+            let d = depth(lines[j]);
+            if d < wanted {
+                if keep[j] {
+                    break;
+                }
+                keep[j] = true;
+                wanted = d;
+            }
+        }
+        keep[i] = true;
+        for (k, below) in lines.iter().enumerate().skip(i + 1) {
+            if depth(below) <= own {
+                break;
+            }
+            keep[k] = true;
+        }
+    }
+    let mut out = String::new();
+    for (line, kept) in lines.iter().zip(&keep) {
+        if *kept {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    (out, matched)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -238,5 +288,46 @@ mod tests {
         assert_eq!(snap.refs, vec![50, 70, 80]);
         assert_eq!(snap.labels, vec!["link \"Lineups\"", "textbox \"Search\"", "\"D. Szoboszlai\""]);
         assert!(!snap.truncated);
+    }
+
+    const PAGE: &str = "\
+- banner
+  - link \"Home\" [ref=e1]
+  - searchbox \"Search\" [ref=e2]
+- main
+  - dialog \"Privacy settings\"
+    - switch \"Ads\" [ref=e3]
+    - button \"Confirm choices\" [ref=e4]
+  - list
+    - listitem
+      - link \"Liverpool - Sunderland\" [ref=e5]
+    - listitem
+      - link \"Arsenal - Chelsea\" [ref=e6]
+";
+
+    #[test]
+    fn filter_keeps_ancestors_and_subtree() {
+        let (text, matched) = filter(PAGE, "privacy");
+        assert_eq!(matched, 1);
+        assert_eq!(
+            text,
+            "- main\n  - dialog \"Privacy settings\"\n    - switch \"Ads\" [ref=e3]\n    - button \"Confirm choices\" [ref=e4]\n"
+        );
+    }
+
+    #[test]
+    fn filter_alternatives_and_case() {
+        let (text, matched) = filter(PAGE, "SUNDERLAND | searchbox");
+        assert_eq!(matched, 2);
+        assert_eq!(
+            text,
+            "- banner\n  - searchbox \"Search\" [ref=e2]\n- main\n  - list\n    - listitem\n      - link \"Liverpool - Sunderland\" [ref=e5]\n"
+        );
+    }
+
+    #[test]
+    fn filter_without_match() {
+        assert_eq!(filter(PAGE, "szoboszlai"), (String::new(), 0));
+        assert_eq!(filter(PAGE, " | "), (String::new(), 0));
     }
 }
