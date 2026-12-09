@@ -525,9 +525,17 @@ fn systemctl(args: &[&str]) -> Result<(), String> {
     ))
 }
 
+/// The service's log. `-u ghostpane` alone misses GhostPane's own lines: Chromium moves the browser process into a
+/// scope of its own (`app-org.chromium.Chromium-PID.scope`, for the XDG desktop portal) right after it starts, and
+/// journald files its later lines under that scope. They keep their identifier, so the log matches the unit's
+/// lines from systemd, the lines from the unit, and every line from `ghostpane`.
+#[cfg(all(unix, not(target_os = "macos")))]
+const JOURNAL_MATCH: &str =
+    "USER_UNIT=ghostpane.service + _SYSTEMD_USER_UNIT=ghostpane.service + SYSLOG_IDENTIFIER=ghostpane";
+
 #[cfg(all(unix, not(target_os = "macos")))]
 fn log_hint() -> String {
-    "; log: journalctl --user -u ghostpane".into()
+    format!("; log: journalctl --user {JOURNAL_MATCH}")
 }
 
 /// Without a display the service runs at boot only if the user lingers (else it stops at logout).
@@ -568,7 +576,9 @@ fn unit_content(command: &[String], dir: &Path) -> Result<String, String> {
         ""
     };
     Ok(format!(
-        "[Unit]
+        "# The log: journalctl --user {JOURNAL_MATCH}
+# (Chromium moves the browser process into a scope of its own, so -u ghostpane alone misses most of it.)
+[Unit]
 Description=GhostPane, a browser for agents (MCP over HTTP)
 {session}
 [Service]
