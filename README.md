@@ -186,9 +186,22 @@ without a desktop, `loginctl enable-linger` keeps the service running without a 
 
 `ghostpane mcp [--show] [--profile NAME] [--profiles DIR]` serves the tools over stdio: `open`, `goto`, `snapshot`,
 `click`, `type`, `press`, `scroll`, `wait_for`, `network_list`, `network_get`, `page_fetch`, `eval`, `screenshot`,
-`tabs`, `close`, `show`, `hide`, `handoff`. Profiles (cookies, storage) persist in the profiles directory; one GhostPane process
+`tabs`, `close`, `show`, `hide`, `handoff`, `compare_open`. Profiles (cookies, storage) persist in the profiles directory; one GhostPane process
 per directory. `snapshot` takes `find` to return only the matching lines of a large page (with their ancestors
 and contents; `a|b` finds either), and references stay those of the whole outline.
+
+**Compare mode** (in progress for 0.3) drives two versions of a UI side by side, e.g. the build before and after a
+dependency upgrade, or a page before and after a migration to another framework. `compare_open(url_a, url_b)` opens
+page A and page B as a pair: two tabs with the same viewport, the same random seed for the human-like input (the same
+mouse paths and timing) and `prefers-reduced-motion: reduce` (`reduce_motion`, on by default), so animations don't
+make them differ. `goto`, `snapshot`, `click`, `type`, `press`, `scroll`, `wait_for`, `screenshot`, `eval` and `close`
+take `pair` instead of `tab` and run in both pages at once; `side: "a"` or `"b"` runs in one. A pair's `snapshot`
+pairs the two outlines (a patience diff of their accessibility trees, so different markup for the same UI still
+pairs up): a line both pages have is shown once, `~` marks an element whose name, value or state differs, and
+`[A only]` and `[B only]` what one page lacks. One reference then means the element in each page; an element only
+one page has needs `side`. A path given to `goto` on a pair stays on each page's origin (two dev servers on two
+ports), and an action's result tells where the URL path or the title differ. Both builds should read the same data
+(the same backend or fixtures), or every difference is about the data.
 
 Tabs belong to the agent (MCP client or HTTP session) that opened them: `tabs` lists only the agent's own, another
 agent's tab can't be used, and `network_list` and `network_get` show only the responses of its own tabs. Tabs close

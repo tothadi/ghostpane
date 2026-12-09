@@ -98,6 +98,18 @@ impl Host {
                 self.used.insert(tab, Instant::now());
             }
         }
+        // A pair is its tabs' owner's; `PairOpen` takes two of the client's own tabs.
+        if let Some(pair) = request.pair()
+            && let Ok(p) = self.runtime.pair(pair)
+            && (self.foreign(client, Some(p.a)) || self.foreign(client, Some(p.b)))
+        {
+            return Handled::Reply(Err(format!("pair {pair} belongs to another agent")));
+        }
+        if let Request::PairOpen { a, b } = &request
+            && let Some(tab) = [*a, *b].into_iter().find(|t| self.foreign(client, Some(*t)))
+        {
+            return Handled::Reply(Err(format!("tab {tab} belongs to another agent; open a tab of your own")));
+        }
         if let Request::PollOp { op } = &request
             && self.op_owners.get(op).is_some_and(|(c, _)| *c != client)
         {
@@ -124,7 +136,8 @@ impl Host {
                     Request::StartSnapshot { tab }
                     | Request::StartClickRef { tab, .. }
                     | Request::StartTypeRef { tab, .. }
-                    | Request::StartEval { tab, .. } => Some(*tab),
+                    | Request::StartEval { tab, .. }
+                    | Request::StartReduceMotion { tab } => Some(*tab),
                     _ => None,
                 };
                 let polled = match &other {
@@ -277,13 +290,17 @@ impl Host {
                     "net_count": net_count,
                 }))
             }
-            Request::NetList { tab, since, url_contains, limit } => {
+            Request::NetList { tab, since, url_contains, limit, own } => {
                 let session = self.session_of(tab)?;
                 let net = self.runtime.net(session)?.lock().unwrap();
-                let items: Vec<Value> = net
-                    .since(since)
-                    .filter(|c| self.owners.get(&c.tab).is_none_or(|owner| *owner == client))
-                    .filter(|c| url_contains.as_ref().is_none_or(|f| c.url.contains(f.as_str())))
+                let matching = || {
+                    net.since(since)
+                        .filter(|c| self.owners.get(&c.tab).is_none_or(|owner| *owner == client))
+                        .filter(|c| !own || c.tab == tab)
+                        .filter(|c| url_contains.as_ref().is_none_or(|f| c.url.contains(f.as_str())))
+                };
+                let matched = matching().count();
+                let items: Vec<Value> = matching()
                     .take(limit)
                     .map(|c| {
                         json!({
@@ -294,7 +311,7 @@ impl Host {
                     })
                     .collect();
                 // `total`: responses captured so far (the next id); `kept`: how many the store still holds.
-                Ok(json!({ "items": items, "total": net.next_id(), "kept": net.len() }))
+                Ok(json!({ "items": items, "matched": matched, "total": net.next_id(), "kept": net.len() }))
             }
             Request::NetGet { tab, id } => {
                 let session = self.session_of(tab)?;
@@ -334,6 +351,13 @@ impl Host {
                 rt.end_action(id, error.map_or(Ok(()), Err));
                 Ok(Value::Null)
             }
+            Request::PairOpen { a, b } => rt.open_pair(a, b).map(|pair| json!({ "pair": pair })),
+            Request::PairTabs { pair } => rt.pair(pair).map(|p| json!({ "a": p.a, "b": p.b })),
+            Request::PairSetRefs { pair, refs } => rt.set_pair_refs(pair, refs).map(|_| Value::Null),
+            Request::PairRef { pair, reference } => {
+                rt.pair_ref(pair, &reference).map(|(a, b)| json!({ "a": a, "b": b }))
+            }
+            Request::StartReduceMotion { tab } => rt.reduce_motion(tab).map(|op| json!({ "op": op })),
             Request::Control => Ok(match rt.control() {
                 Control::Agent => json!({ "agent": true }),
                 Control::User { request, .. } => json!({ "agent": false, "request": request }),

@@ -112,6 +112,14 @@ and the CEF update workflow. Next: M5 (Windows), after the homelab RAM upgrade.
 * macOS kills (SIGKILL, exit 137, no output) every new launch of a binary that was overwritten in place while an
   older copy still runs, e.g. an agent's MCP server. The bundler therefore deletes the old `.app` first; after a
   rebuild, reconnect running MCP clients (`/mcp` in Claude Code).
+* Compare mode (`compare_open`, `crates/core/src/compare.rs`, `Runtime::open_pair`): a pair is two tabs with one
+  input seed (`Scheduler::set_seed`) and reduced motion (`Emulation.setEmulatedMedia`, pair tabs only; it survives
+  navigations). Tools take `On` (`tab`, or `pair` with an optional `side`); `Ghostpane::run` acts in both tabs with
+  `tokio::join!`. A pair snapshot pairs the outlines with a patience diff (unique lines anchor, LCS below 4 M cells,
+  same roles in a stretch pair up as changed); pair references are checked against the tabs' snapshot counts, so a
+  snapshot of one tab alone makes them stale. Both tabs share one profile by default, and the network store is per
+  profile: an action's result lists only its own tab's responses (`NetList { own: true }`). Pages see coalesced
+  mouse moves (one per frame), so the same path shows as slightly different event lists in two tabs.
 * MCP actions on one tab take turns (a per-tab lock in the server): agents send tool calls in parallel, and a click
   measured while an earlier click is still closing a dialog lands on the dialog.
 * Tab ownership (`crates/mcp/src/host.rs`): every MCP client (the stdio connection, each HTTP session) has its own
@@ -325,7 +333,8 @@ that window (`screencapture -l <window id>`), never the whole screen (the develo
   `bench/local/viewer_handoff.py` tests a handoff through the remote viewer and the webhook, and
   `bench/local/domain_rules.py` the domain rules, approval and request log, `bench/local/tab_ownership.py` that
   tabs close with their HTTP session and after the idle timeout, `bench/local/shared_service.py` the `mcp --shared`
-  bridge (run them headless). `bench/local/window_occluded.py` checks that a hidden window doesn't keep the page's
+  bridge, `bench/local/compare.py` compare mode (a pair on two local servers with different pages; run them
+  headless). `bench/local/window_occluded.py` checks that a hidden window doesn't keep the page's
   frames (macOS with a display; run it after changes to the window). `bench/local/memory_guard.py` checks the
   memory limit's exit, message, webhook and that no helper outlives it.
 * `bench/perf/soak.py` runs GhostPane under steady load per scenario (idle, animated page, shown and covered window,

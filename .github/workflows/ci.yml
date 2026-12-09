@@ -171,6 +171,7 @@ jobs:
           python3 bench/local/shared_service.py app/ghostpane
           python3 bench/local/memory_guard.py app/ghostpane
           python3 bench/local/recording.py app/ghostpane
+          python3 bench/local/compare.py app/ghostpane
 
       # Memory under steady load (bench/perf/soak.py): a minute per scenario with a loose limit, which catches leaks of
       # a megabyte a second and more past the warm-up's steps; the scheduled soak workflow runs 15 minutes per scenario
@@ -282,6 +283,7 @@ jobs:
           python3 bench/local/shared_service.py "$B"
           python3 bench/local/memory_guard.py "$B"
           python3 bench/local/recording.py "$B"
+          python3 bench/local/compare.py "$B"
 
       # Against the runner's Google Chrome (preinstalled), each with a fresh profile: fails when a signal differs that
       # bench/fingerprint/expected.json doesn't list. The runner isn't a user's Mac (a virtual GPU and display), so
