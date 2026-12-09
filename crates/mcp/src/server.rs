@@ -29,6 +29,8 @@ const USER_WAIT: Duration = Duration::from_secs(60);
 const MAX_CHARS: usize = 20_000;
 /// Hard cap for returned text: larger tool results don't fit an agent's tool output limit.
 const HARD_MAX_CHARS: usize = 30_000;
+/// A snapshot longer than this (in bytes) suggests `find`: agents cut tool output at about 25 000 tokens.
+const LARGE_OUTLINE: usize = 40_000;
 
 #[derive(Clone)]
 pub struct Ghostpane {
@@ -103,6 +105,17 @@ pub struct TabArgs {
     why: Why,
     /// Tab id, as returned by `open`.
     tab: TabId,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+pub struct SnapshotArgs {
+    #[serde(flatten)]
+    why: Why,
+    tab: TabId,
+    /// Return only the lines containing this text (case-insensitive; `a|b` finds either), each with its ancestors
+    /// and everything inside it, e.g. `dialog`, `Accept|Reject` or a name you look for. References stay those of
+    /// the full outline. Use it on large pages.
+    find: Option<String>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -474,9 +487,12 @@ impl Ghostpane {
     }
 
     #[tool(description = "Outline of the page from its accessibility tree, with references (e1, e2, ...) for \
-        `click` and `type` on interactive elements and visible text. References stay valid until the next snapshot.")]
-    async fn snapshot(&self, Parameters(a): Parameters<TabArgs>) -> Result<CallToolResult, McpError> {
-        let log = self.begin(Some(a.tab), "snapshot", String::new(), None, &a.why).await;
+        `click` and `type` on interactive elements and visible text. References stay valid until the next snapshot. \
+        `find` returns only the matching parts of a large page.")]
+    async fn snapshot(&self, Parameters(a): Parameters<SnapshotArgs>) -> Result<CallToolResult, McpError> {
+        let find = a.find.as_deref().map(str::trim).filter(|f| !f.is_empty()).map(str::to_string);
+        let detail = find.as_ref().map(|f| format!("find {f:?}")).unwrap_or_default();
+        let log = self.begin(Some(a.tab), "snapshot", detail, None, &a.why).await;
         let result = async {
             let _turn = self.lock_tab(a.tab).await;
             let v = match self.op(self.call(Request::StartSnapshot { tab: a.tab }).await).await {
@@ -485,11 +501,24 @@ impl Ghostpane {
             };
             let url = self.status(a.tab, Instant::now()).await.map(|s| s["url"].as_str().unwrap_or("").to_string());
             let cut = if v["truncated"] == true { " (truncated)" } else { "" };
-            let text = format!(
-                "{} references{cut}\n{}",
-                v["refs"],
-                page_data(&url.unwrap_or_default(), v["text"].as_str().unwrap_or(""))
-            );
+            let outline = v["text"].as_str().unwrap_or("");
+            let (head, outline) = match &find {
+                Some(f) => {
+                    let (kept, matched) = ghostpane_core::filter_outline(outline, f);
+                    let lines = outline.lines().count();
+                    (format!("{} references{cut}; {matched} of {lines} lines match {f:?}", v["refs"]), kept)
+                }
+                None if outline.len() > LARGE_OUTLINE => (
+                    format!(
+                        "{} references{cut}; a large outline ({} lines): `find` returns only the parts you need",
+                        v["refs"],
+                        outline.lines().count()
+                    ),
+                    outline.to_string(),
+                ),
+                None => (format!("{} references{cut}", v["refs"]), outline.to_string()),
+            };
+            let text = format!("{head}\n{}", page_data(&url.unwrap_or_default(), &outline));
             Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
         }
         .await;

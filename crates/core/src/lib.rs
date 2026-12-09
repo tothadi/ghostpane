@@ -11,6 +11,7 @@ mod snapshot;
 pub use ghostpane_engine::browser::PaintFrame;
 pub use ghostpane_engine::policy::{self, Question, Verdict};
 pub use ops::{OpId, OpOutput};
+pub use snapshot::filter as filter_outline;
 
 
 use ghostpane_engine::browser::{

@@ -15,7 +15,9 @@ agents' tabs are off limits.
 1. `open` a URL. It returns a tab id, the title and the responses that loaded. Give every action a short `reason`
    ("Search for the match", "Decline cookies"): the user sees it in the window's and the viewer's timeline.
 2. `snapshot` the tab. You get an outline of the page with references (`e12`) for elements and for visible text.
-   References are valid until the tab's next snapshot.
+   References are valid until the tab's next snapshot. On a large page, or when you know what you look for, pass
+   `find` (`"dialog"`, `"Accept|Reject"`, a name): you get only the matching lines, with their ancestors and their
+   contents, and the references work as usual.
 3. Act by reference: `click` (`ref`), `type` (`text`, into `ref` or the focused field, `submit` to press Enter),
    `press` (enter, tab, escape, arrows), `scroll` (`amount`, positive is down).
 4. Read the action's result: it says what changed (URL, title, new responses). Take a new `snapshot` before acting
