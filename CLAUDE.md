@@ -50,7 +50,7 @@ upgrade.
 
 ## Engine notes and gotchas
 
-* CEF via the `cef` crate (tauri-apps/cef-rs), pinned to `=158.1.0` (CEF 158.0.7, Chromium 158.0.8127.108).
+* CEF via the `cef` crate (tauri-apps/cef-rs), pinned to `=158.1.1` (CEF 158.0.7, Chromium 158.0.8127.108).
   `.cargo/config.toml` points `CEF_PATH` at `vendor/cef` (gitignored). The build uses `vendor/cef/<CEF version>/`
   when it exists and downloads the distribution there otherwise. A distribution directly in `vendor/cef`
   (`archive.json` at its top) is used for any crate version it is not newer than: after a crate bump the build then
