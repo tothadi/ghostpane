@@ -225,14 +225,7 @@ impl Options {
                 }
                 "--profile" => opts.profile = it.next().ok_or("--profile needs a name")?,
                 "--profiles" => opts.profiles = Some(it.next().ok_or("--profiles needs a directory")?.into()),
-                "--size" => {
-                    let v = it.next().ok_or("--size needs WxH")?;
-                    let (w, h) = v.split_once('x').ok_or("--size needs WxH")?;
-                    opts.size = (
-                        w.parse().map_err(|_| "bad width")?,
-                        h.parse().map_err(|_| "bad height")?,
-                    );
-                }
+                "--size" => opts.size = ghostpane_core::parse_size(&it.next().ok_or("--size needs WxH")?)?,
                 "-h" | "--help" => return Err("GhostPane".into()),
                 s if s.starts_with('-') => return Err(format!("unknown option {s}")),
                 s => opts.url = s.to_string(),
@@ -1048,7 +1041,7 @@ impl Controller {
     }
 
     fn open_tab(&mut self, url: &str) -> Result<TabId, String> {
-        let tab = self.runtime.open_tab(self.session, url, self.opts.size)?;
+        let tab = self.runtime.open_tab(self.session, url, self.opts.size, false)?;
         self.activate(Some(tab));
         Ok(tab)
     }

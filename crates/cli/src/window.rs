@@ -26,8 +26,6 @@ pub struct WindowHost {
     tab_count: usize,
     policy_seq: u64,
     animating: bool,
-    /// The page size the tab was last fitted to (CSS pixels).
-    fitted: Option<(u32, u32)>,
     /// What the user asked for in the chrome, applied in [`WindowHost::update`].
     actions: Vec<UiAction>,
     /// The tab the user's last click went to: their keys go there (a pair shows two).
@@ -43,6 +41,13 @@ fn shown_tabs(runtime: &Runtime, tab: Option<TabId>) -> Vec<TabId> {
         Some(p) => vec![p.a, p.b],
         None => vec![tab],
     }
+}
+
+/// Whether the window shows the pages at their own size, scaled down to fit (a pair, or a tab whose size the
+/// agent chose), instead of fitting the tab's viewport to the window.
+fn fixed_layout(runtime: &Runtime, tab: Option<TabId>) -> bool {
+    let shown = shown_tabs(runtime, tab);
+    shown.len() == 2 || shown.first().and_then(|t| runtime.tab(*t).ok()).is_some_and(|t| t.fixed_size())
 }
 
 /// A tab's page size (CSS pixels).
@@ -69,6 +74,8 @@ impl WindowHost {
             .map_or(default_size, |vp| (vp.width, vp.height));
         let (width, height) = if shown_tabs(runtime, tab).len() == 2 {
             View::window_size_for_pair(page, true)
+        } else if fixed_layout(runtime, tab) {
+            View::window_size_for_fixed(page, true)
         } else {
             View::window_size_for(page, true)
         };
@@ -80,7 +87,6 @@ impl WindowHost {
         let window = Arc::new(event_loop.create_window(attrs).map_err(|e| format!("show: {e}"))?);
         let gpu = self.gpu.get_or_insert_with(Gpu::new);
         self.view = Some(View::new(gpu, window.clone()));
-        self.fitted = None;
         self.fit(runtime, tab);
         platform::bring_to_front(&window);
         window.request_redraw();
@@ -102,25 +108,26 @@ impl WindowHost {
     pub fn follow(&mut self, runtime: &mut Runtime, tab: Option<TabId>) {
         let Some(view) = self.view.as_mut() else { return };
         view.invalidate();
-        self.fitted = None;
         self.fit(runtime, tab);
     }
 
     /// Gives the tab the page area's size and the window's scale, so its frames map 1:1 onto the
-    /// window's pixels. A pair's tabs keep their size (both must stay alike); the window scales them.
+    /// window's pixels. A pair's tabs keep their size (both must stay alike), and so does a tab whose size the
+    /// agent chose; the window scales them.
     fn fit(&mut self, runtime: &mut Runtime, tab: Option<TabId>) {
         let (Some(view), Some(tab)) = (self.view.as_ref(), tab) else { return };
-        if shown_tabs(runtime, Some(tab)).len() == 2 {
+        if fixed_layout(runtime, Some(tab)) {
             return;
         }
         let rect = view.page_rect();
         let size = (rect.width().round() as u32, rect.height().round() as u32);
-        if size.0 < 1 || size.1 < 1 || self.fitted == Some(size) {
+        let scale = view.window.scale_factor() as f32;
+        let fitted = Viewport { width: size.0, height: size.1, scale };
+        let current = runtime.tab(tab).ok().and_then(|t| t.page().viewport.get());
+        if size.0 < 1 || size.1 < 1 || current == Some(fitted) {
             return;
         }
-        let scale = view.window.scale_factor() as f32;
-        let _ = runtime.set_viewport(tab, Viewport { width: size.0, height: size.1, scale });
-        self.fitted = Some(size);
+        let _ = runtime.set_viewport(tab, fitted);
         if let Ok(t) = runtime.tab(tab)
             && let Some(host) = t.host()
         {
@@ -182,6 +189,7 @@ impl WindowHost {
         let shown: Vec<&ghostpane_core::Tab> =
             shown_tabs(runtime, tab).into_iter().filter_map(|t| runtime.tab(t).ok()).collect();
         let pair = shown.len() == 2;
+        let fixed = fixed_layout(runtime, tab);
         let tabs: Vec<(TabId, String)> = runtime
             .tabs()
             .map(|t| {
@@ -198,13 +206,21 @@ impl WindowHost {
                 frame: Some(&**frame),
                 marks: Some(t.marks()),
                 size: page_size(runtime, t.id),
-                label: pair.then(|| format!("{side} · {}", t.url())),
+                label: if pair {
+                    Some(format!("{side} · {}", t.url()))
+                } else if fixed {
+                    let (w, h) = page_size(runtime, t.id);
+                    Some(format!("{w}×{h}"))
+                } else {
+                    None
+                },
             })
             .collect();
         let diff = tab.and_then(|t| runtime.pair_of(t)).and_then(|p| runtime.pair(p).ok()).and_then(|p| p.diff.as_ref());
         let questions = runtime.policy().map(|p| p.questions()).unwrap_or_default();
         let model = Model {
             pages,
+            fixed,
             differences: if pair { Some(diff.map_or((false, &[][..]), |d| (d.differs, &d.regions[..]))) } else { None },
             chrome: Chrome {
                 tabs: &tabs,
@@ -248,11 +264,9 @@ impl WindowHost {
             WindowEvent::Resized(size) => {
                 let (Some(view), Some(gpu)) = (self.view.as_mut(), self.gpu.as_ref()) else { return false };
                 view.resize(gpu, size.width, size.height);
-                self.fitted = None;
                 self.fit(runtime, tab);
             }
             WindowEvent::ScaleFactorChanged { .. } => {
-                self.fitted = None;
                 self.fit(runtime, tab);
             }
             // User takeover: the user's own input travels the same host-event path.
@@ -322,19 +336,22 @@ impl WindowHost {
         let p = egui_pos(x / scale, y / scale);
         let tabs = shown_tabs(runtime, tab);
         let sizes: Vec<(u32, u32)> = tabs.iter().map(|t| page_size(runtime, *t)).collect();
-        let slots = view.slots(&sizes);
+        let slots = view.slots(&sizes, fixed_layout(runtime, tab));
         tabs.iter().zip(slots).find(|(_, slot)| slot.rect.contains(p)).map(|(t, slot)| {
             let (px, py) = ((p.x - slot.rect.min.x) / slot.scale, (p.y - slot.rect.min.y) / slot.scale);
             (*t, px as i32, py as i32)
         })
     }
 
-    /// How much a shown page is scaled down in the window (1 for a single page).
+    /// How much a shown page is scaled down in the window (1 for a page that fills it).
     fn slot_scale(&self, runtime: &Runtime, tab: Option<TabId>, page: TabId) -> f32 {
         let Some(view) = self.view.as_ref() else { return 1.0 };
         let tabs = shown_tabs(runtime, tab);
         let sizes: Vec<(u32, u32)> = tabs.iter().map(|t| page_size(runtime, *t)).collect();
-        tabs.iter().zip(view.slots(&sizes)).find(|(t, _)| **t == page).map_or(1.0, |(_, s)| s.scale)
+        tabs.iter()
+            .zip(view.slots(&sizes, fixed_layout(runtime, tab)))
+            .find(|(t, _)| **t == page)
+            .map_or(1.0, |(_, s)| s.scale)
     }
 
     fn scale(&self) -> f64 {

@@ -28,6 +28,10 @@ virtual authenticator on for a profile and clicks through registration and sign-
 signature with WebCrypto), failed verification, a bad signature, off and on, and removal. It ends with
 `authenticator: ok`.
 
+Tab sizes: `python3 bench/local/viewport.py [--window]` opens a page with a media query at 390x844, resizes it and
+back to the default, checks the screenshot's size, refused sizes, and a pair at a chosen size. With `--window` it also
+shows the window (a chosen size is kept, the default fits the window again). It ends with `viewport: ok`.
+
 Remote viewer: `python3 bench/local/viewer_handoff.py` runs `ghostpane serve` with a webhook, lets an agent call
 `handoff`, and plays the user through the viewer's WebSocket (click into the field, type, hand back). It checks the
 handoff's result, the typed text and the notification body, and ends with `viewer handoff test passed`. Run it on a

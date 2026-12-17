@@ -14,7 +14,7 @@ M4: CI on macOS and Linux, releases on merge to main (Homebrew cask and formula,
 tabs per agent with an idle timeout, the local service (`ghostpane service`, `mcp --shared`), the Claude Code plugin
 and the CEF update workflow. Compare mode (#42): pairs of tabs, paired snapshots, differences per step, the report,
 the side-by-side window and viewer; example in `examples/compare/`. In progress for 0.4: a virtual passkey
-authenticator per profile (`authenticator`, `passkeys`), then tab sizes (a viewport per tab, e.g. a phone's). Next:
+authenticator per profile (`authenticator`, `passkeys`) and tab sizes (`size` on `open`, `resize`). Next:
 M5 (Windows), after the homelab RAM upgrade.
 
 ## Working with developers
@@ -149,6 +149,15 @@ M5 (Windows), after the homelab RAM upgrade.
   wins. The registration counts too: the first sign-in's sign count is 2. The relying party must be a domain:
   `localhost` works, `127.0.0.1` doesn't. Events wait in the tab (at most 20) for the next tool result
   (`PasskeyEvents`): the passkey is made a moment after the click that asked for it.
+* Tab sizes (`size` on `open` and `compare_open`, `resize`; `Runtime::resize`): only the viewport changes
+  (`set_viewport`, `was_resized`), never device emulation (user agent, touch, `mobile`), which pages could see and
+  which wouldn't match the fingerprint. A size the agent chose sets `Tab::fixed_size`: the window then doesn't fit the
+  viewport to itself (`WindowHost::fit`, `fixed_layout`) and shows the page in a slot under its size like a pair's
+  pages (`View::slots(sizes, fixed)`, the user's mouse mapped through the slot's scale). `fit` compares the tab's
+  viewport with the page area instead of remembering what it fitted last, so a tab that goes back to the default
+  size fits again. `resize` waits until the page reports the size and a frame of that size is painted (`Status`'s
+  `frame_size`). Sizes are checked in core (`check_size`: 200×200 to 3840×2160; frames grow with the size). The
+  replay's video export letterboxes frames of different sizes.
 * MCP actions on one tab take turns (a per-tab lock in the server): agents send tool calls in parallel, and a click
   measured while an earlier click is still closing a dialog lands on the dialog.
 * Tab ownership (`crates/mcp/src/host.rs`): every MCP client (the stdio connection, each HTTP session) has its own
@@ -373,7 +382,8 @@ that window (`screencapture -l <window id>`), never the whole screen (the develo
   `bench/local/domain_rules.py` the domain rules, approval and request log, `bench/local/tab_ownership.py` that
   tabs close with their HTTP session and after the idle timeout, `bench/local/shared_service.py` the `mcp --shared`
   bridge, `bench/local/compare.py` compare mode (a pair on two local servers with different pages; run them
-  headless), `bench/local/authenticator.py` the virtual authenticator (passkeys on a `localhost` page). `bench/local/window_occluded.py` checks that a hidden window doesn't keep the page's
+  headless), `bench/local/authenticator.py` the virtual authenticator (passkeys on a `localhost` page),
+  `bench/local/viewport.py` tab sizes (`--window` also checks the window; macOS or a Linux desktop). `bench/local/window_occluded.py` checks that a hidden window doesn't keep the page's
   frames (macOS with a display; run it after changes to the window). `bench/local/memory_guard.py` checks the
   memory limit's exit, message, webhook and that no helper outlives it.
 * `bench/perf/soak.py` runs GhostPane under steady load per scenario (idle, animated page, shown and covered window,

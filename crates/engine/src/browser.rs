@@ -53,7 +53,7 @@ impl CaptureKind {
 pub type EventSender = Sender<EngineEvent>;
 
 /// Off-screen viewport in CSS pixels plus the device scale factor the page renders at.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Viewport {
     pub width: u32,
     pub height: u32,

@@ -125,6 +125,11 @@ impl Scheduler {
         }
     }
 
+    /// Where the agent's next mouse path starts (CSS pixels).
+    pub fn mouse(&self) -> (i32, i32) {
+        self.mouse
+    }
+
     /// Mouse position of a user's own input during takeover, so the next agent path starts there.
     pub fn set_mouse(&mut self, x: i32, y: i32) {
         if self.queue.is_empty() {

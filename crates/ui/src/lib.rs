@@ -170,13 +170,16 @@ pub struct PageView<'a> {
     pub marks: Option<&'a AgentMarks>,
     /// The page's size in CSS pixels (its viewport).
     pub size: (u32, u32),
-    /// Shown above the page in compare mode, e.g. "A · http://localhost:3000/orders".
+    /// Shown above the page in compare mode, e.g. "A · http://localhost:3000/orders", or a fixed size ("390×844").
     pub label: Option<String>,
 }
 
 /// What the window shows: one page, or a pair's two pages side by side, and the chrome around them.
 pub struct Model<'a> {
     pub pages: Vec<PageView<'a>>,
+    /// The pages keep their own size, scaled down to fit (a pair, or a tab whose size the agent chose); otherwise
+    /// the one page fills the page area.
+    pub fixed: bool,
     /// A pair's last step: whether the pages differed and the regions of differing pixels (CSS pixels).
     pub differences: Option<(bool, &'a [[u32; 4]])>,
     pub chrome: Chrome<'a>,
@@ -260,20 +263,27 @@ impl View {
         (page.0 as f64 + side as f64, page.1 as f64 + panel::TOP_BAR as f64)
     }
 
+    /// The window's size (logical) for a page of `page` CSS pixels shown at its own size under its label.
+    pub fn window_size_for_fixed(page: (u32, u32), timeline_open: bool) -> (f64, f64) {
+        let (w, h) = Self::window_size_for(page, timeline_open);
+        (w, h + PAIR_LABEL as f64)
+    }
+
     /// The window's size (logical) for a pair of pages of `page` CSS pixels each, shown at half their size.
     pub fn window_size_for_pair(page: (u32, u32), timeline_open: bool) -> (f64, f64) {
         let side = if timeline_open { panel::TIMELINE_WIDTH } else { 0.0 };
         (page.0 as f64 + PAIR_GAP as f64 + side as f64, page.1 as f64 / 2.0 + (panel::TOP_BAR + PAIR_LABEL) as f64)
     }
 
-    /// Where each page goes: one page fills the page area (its viewport follows it); a pair's pages share it side by
-    /// side under their labels, each scaled down to fit (their viewports stay as they are).
-    pub fn slots(&self, sizes: &[(u32, u32)]) -> Vec<Slot> {
+    /// Where each page goes: one page fills the page area (its viewport follows it). With `fixed` (a pair, or a tab
+    /// whose size the agent chose) the pages share it side by side under their labels, each scaled down to fit (their
+    /// viewports stay as they are); a single one is centred.
+    pub fn slots(&self, sizes: &[(u32, u32)], fixed: bool) -> Vec<Slot> {
         let area = self.page_rect();
-        if sizes.len() < 2 {
+        if sizes.len() < 2 && !fixed {
             return vec![Slot { rect: area, scale: 1.0 }];
         }
-        let n = sizes.len() as f32;
+        let n = sizes.len().max(1) as f32;
         let width = ((area.width() - PAIR_GAP * (n - 1.0)) / n).max(1.0);
         let height = (area.height() - PAIR_LABEL).max(1.0);
         sizes
@@ -281,7 +291,8 @@ impl View {
             .enumerate()
             .map(|(i, &(w, h))| {
                 let scale = (width / w.max(1) as f32).min(height / h.max(1) as f32).min(1.0);
-                let min = egui::pos2(area.min.x + i as f32 * (width + PAIR_GAP), area.min.y + PAIR_LABEL);
+                let centre = if sizes.len() == 1 { (width - w as f32 * scale) / 2.0 } else { 0.0 };
+                let min = egui::pos2(area.min.x + i as f32 * (width + PAIR_GAP) + centre, area.min.y + PAIR_LABEL);
                 Slot { rect: egui::Rect::from_min_size(min, egui::vec2(w as f32 * scale, h as f32 * scale)), scale }
             })
             .collect()
@@ -365,7 +376,7 @@ impl View {
             }
         };
         let sizes: Vec<(u32, u32)> = model.pages.iter().map(|p| p.size).collect();
-        let slots = self.slots(&sizes);
+        let slots = self.slots(&sizes, model.fixed);
         let frames: Vec<Option<&PaintFrame>> =
             model.pages.iter().take(2).map(|p| p.frame.filter(|f| f.width > 0 && f.height > 0)).collect();
         for (i, frame) in frames.iter().enumerate() {
