@@ -400,7 +400,9 @@ that window (`screencapture -l <window id>`), never the whole screen (the develo
 * `bench/fingerprint/run.py [--show] [--check]` compares GhostPane's fingerprint with the installed Chrome (macOS
   or a Linux desktop), fresh profiles each; run it after changes that touch what the page can observe. `--check`
   fails on a difference `bench/fingerprint/expected.json` doesn't list (with a reason per entry); CI runs it on the
-  macOS runner's preinstalled Chrome. Keep `expected.json` in step with the "Still open" list above.
+  macOS runner's preinstalled Chrome. Keep `expected.json` in step with the "Still open" list above. A user agent
+  one Chrome major version behind passes with a note (the runner's Chrome updates before CEF follows; seen with
+  Chrome 159 against CEF 158 on 2026-12-17); two behind fails.
 * Hit real sites sparingly (a handful of requests, no loops), especially protected ones: getting rate limited or
   flagged spoils the benchmark.
 * Benchmark baseline is the installed Google Chrome; results go into `bench/README.md` as a table.

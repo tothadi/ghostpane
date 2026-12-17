@@ -3,7 +3,9 @@
 
 Serves fp.html on 127.0.0.1, opens it in GhostPane (hidden, and with --show also in its window) and in Chrome, each
 with a fresh profile (a first visit: high-entropy client hints are remembered per origin), and prints the signals
-that differ. With --check it fails when a signal differs that expected.json doesn't list for this OS.
+that differ. With --check it fails when a signal differs that expected.json doesn't list for this OS. A user agent that
+differs only because Chrome is one major version ahead passes, with a note: Chrome stable updates every four weeks
+and CEF follows it some weeks later (people run the previous version for weeks too); two versions behind fails.
 
 Usage: python3 bench/fingerprint/run.py [--ghostpane PATH] [--chrome PATH] [--show] [--check] [--out DIR]
 
@@ -16,6 +18,7 @@ from __future__ import annotations
 import argparse
 import json
 import platform
+import re
 import shutil
 import socket
 import subprocess
@@ -29,6 +32,24 @@ sys.path.insert(0, str(HERE))
 from compare import differences, show  # noqa: E402
 
 SYSTEM = {"Darwin": "macos", "Linux": "linux"}.get(platform.system())
+
+# Signals that carry Chrome's major version ("Chrome/159.0.0.0").
+VERSIONED = ("header.user-agent", "nav.appVersion", "nav.userAgent")
+MAJOR = re.compile(r"Chrome/(\d+)\.")
+
+
+def one_version_behind(values: list[str]) -> tuple[int, int] | None:
+    """(Chrome's major, GhostPane's) when every GhostPane value equals Chrome's but for a major version one lower."""
+    chrome, *ours = values
+    m = MAJOR.search(chrome)
+    if not m:
+        return None
+    major = int(m.group(1))
+    for value in ours:
+        n = MAJOR.search(value)
+        if not n or int(n.group(1)) != major - 1 or MAJOR.sub(f"Chrome/{major}.", value) != chrome:
+            return None
+    return major, major - 1
 
 
 def default_ghostpane() -> str:
@@ -129,7 +150,13 @@ def main() -> int:
 
     expected = json.loads((HERE / "expected.json").read_text())
     allowed = {**expected["common"], **expected.get(SYSTEM, {})}
-    unexpected = [k for k in diff if k not in allowed]
+    lag = {k: one_version_behind(diff[k]) for k in VERSIONED if k in diff}
+    behind = {k: v for k, v in lag.items() if v}
+    if behind:
+        chrome_major, ours = next(iter(behind.values()))
+        print(f"\nChrome {chrome_major} is one major version ahead of GhostPane's Chromium {ours}, until CEF follows: "
+              f"{', '.join(behind)} differ only in that")
+    unexpected = [k for k in diff if k not in allowed and k not in behind]
     matching = [k for k in allowed if k not in diff]
     if matching:
         print(f"\nsame as Chrome now (remove from expected.json?): {', '.join(matching)}")
