@@ -2,6 +2,7 @@
 //! quick; waiting (for a load, for input to finish, for an operation) happens on the server side by
 //! polling, so the main thread never blocks.
 
+pub use ghostpane_core::authenticator::AuthenticatorOptions;
 use serde_json::Value;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
@@ -16,7 +17,11 @@ pub type ClientId = u64;
 #[derive(Debug)]
 pub enum Request {
     /// Opens a tab in the profile's session (the default profile when `None`).
-    OpenTab { profile: Option<String>, url: String },
+    /// With a `size` (CSS pixels) the tab keeps it in the window; without, it gets the server's size.
+    OpenTab { profile: Option<String>, url: String, size: Option<(u32, u32)> },
+    /// Gives the tab a viewport of `size` CSS pixels and keeps it; `None` goes back to the server's size, and a shown
+    /// window fits the viewport to itself again. Replies `{"width", "height"}`.
+    Resize { tab: TabId, size: Option<(u32, u32)> },
     Goto { tab: TabId, url: String },
     StartSnapshot { tab: TabId },
     StartClickRef { tab: TabId, reference: String },
@@ -75,6 +80,16 @@ pub enum Request {
     /// Shows the window with the agent's request and gives the user control (window host).
     Handoff { tab: Option<TabId>, message: String },
     Hide,
+    /// Turns the virtual authenticator of a profile (the tab's, else `profile`, else the default) on with
+    /// `options` or off (`None`); replies with its state like [`Request::AuthenticatorState`].
+    AuthenticatorSet { tab: Option<TabId>, profile: Option<String>, options: Option<AuthenticatorOptions> },
+    /// A profile's authenticator: `{"profile", "options" | null, "credentials": [...], "tabs": [{"tab", "ready",
+    /// "error"}]}`.
+    AuthenticatorState { tab: Option<TabId>, profile: Option<String> },
+    /// What the tab's virtual authenticator did since the last call: `["passkey created: ...", ...]`.
+    PasskeyEvents { tab: TabId },
+    /// Removes a profile's passkeys: the one with `id`, those of `rp`, or all; replies `{"removed": n}`.
+    PasskeyRemove { tab: Option<TabId>, profile: Option<String>, id: Option<String>, rp: Option<String> },
     /// One MCP client went away (its HTTP session ended): its tabs close.
     ClientGone,
     /// The MCP client went away (stdio): GhostPane quits.
@@ -101,8 +116,15 @@ impl Request {
             | Request::StartOutline { tab }
             | Request::FrameRgba { tab }
             | Request::Console { tab, .. }
+            | Request::PasskeyEvents { tab }
+            | Request::Resize { tab, .. }
             | Request::Close { tab } => Some(*tab),
-            Request::ActionBegin { tab, .. } | Request::Show { tab } | Request::Handoff { tab, .. } => *tab,
+            Request::ActionBegin { tab, .. }
+            | Request::Show { tab }
+            | Request::Handoff { tab, .. }
+            | Request::AuthenticatorSet { tab, .. }
+            | Request::AuthenticatorState { tab, .. }
+            | Request::PasskeyRemove { tab, .. } => *tab,
             Request::OpenTab { .. }
             | Request::PollOp { .. }
             | Request::Tabs

@@ -23,6 +23,15 @@ MCP: with the same server running, `python3 bench/local/mcp_smoke.py` starts `gh
 `MCP smoke test passed`. With `--http` it starts `ghostpane serve` on a free port with a random token instead, checks
 that a request without the token gets 401, and runs the same calls over streamable HTTP.
 
+Passkeys: `python3 bench/local/authenticator.py` serves a page with WebAuthn buttons on `localhost`, turns the
+virtual authenticator on for a profile and clicks through registration and sign-in in two tabs (the page checks each
+signature with WebCrypto), failed verification, a bad signature, off and on, and removal. It ends with
+`authenticator: ok`.
+
+Tab sizes: `python3 bench/local/viewport.py [--window]` opens a page with a media query at 390x844, resizes it and
+back to the default, checks the screenshot's size, refused sizes, and a pair at a chosen size. With `--window` it also
+shows the window (a chosen size is kept, the default fits the window again). It ends with `viewport: ok`.
+
 Remote viewer: `python3 bench/local/viewer_handoff.py` runs `ghostpane serve` with a webhook, lets an agent call
 `handoff`, and plays the user through the viewer's WebSocket (click into the field, type, hand back). It checks the
 handoff's result, the typed text and the notification body, and ends with `viewer handoff test passed`. Run it on a
@@ -32,6 +41,11 @@ Domain rules: `python3 bench/local/domain_rules.py` uses `localhost` as a second
 a denied domain (blocked, the agent told why), approval of a new domain through the viewer (the agent told it waits,
 the webhook notified, "Always" written to the rules file, the page loading afterwards) and the request log's verdicts.
 It ends with `domain rules test passed`; run it headless.
+
+Window and last tab (macOS, with a display): `python3 bench/local/window_last_tab.py` shows a tab, closes it (the
+window follows the other tab) and the last one (the window closes), then opens it again and presses its close button
+through System Events. Windows are counted through System Events, not on the screen. It ends with
+`window last tab: ok`.
 
 Window memory (macOS, with a display): `python3 bench/local/window_occluded.py` opens `spinner.html` (it repaints
 every frame) in a shown window, hides the app through System Events (the terminal may ask for permission to control

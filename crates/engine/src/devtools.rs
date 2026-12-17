@@ -2,6 +2,9 @@
 //! port, nothing the page can see. Results come back as [`EngineEvent::DevToolsResult`] on the
 //! owner's event channel.
 //!
+//! Events are passed on only for the `WebAuthn` domain (the virtual authenticator reports the credentials it
+//! creates and uses); the runtime enables no other domain that sends events.
+//!
 //! Avoid methods with page-visible side effects, notably `Runtime.enable` (it changes how console
 //! and stack traces behave, a known automation signal); page scripts run in isolated worlds created
 //! with `Page.createIsolatedWorld` instead.
@@ -19,6 +22,18 @@ wrap_dev_tools_message_observer! {
     impl DevToolsMessageObserver {
         // The generated default (0, "not handled") matches CEF's, so method results and events are
         // still delivered to the callbacks below.
+
+        fn on_dev_tools_event(&self, _browser: Option<&mut Browser>, method: Option<&CefString>, params: Option<&[u8]>) {
+            let method = method.map(CefString::to_string).unwrap_or_default();
+            if !method.starts_with("WebAuthn.") {
+                return;
+            }
+            let _ = self.events.send(EngineEvent::DevToolsEvent {
+                tab: self.key,
+                method,
+                params: params.map(<[u8]>::to_vec).unwrap_or_default(),
+            });
+        }
 
         fn on_dev_tools_method_result(
             &self,

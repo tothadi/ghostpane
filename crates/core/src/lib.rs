@@ -5,6 +5,7 @@
 //! input scheduler. Everything here runs on the CEF UI thread (the main thread): callers drive the
 //! runtime with [`Runtime::tick`] after every round of the engine's message loop.
 
+pub mod authenticator;
 pub mod compare;
 mod ops;
 pub mod pixeldiff;
@@ -27,7 +28,7 @@ use ghostpane_engine::devtools;
 use ghostpane_engine::display::Display;
 use ghostpane_engine::input::{Scheduler, Step};
 use ghostpane_engine::policy::Policy;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -141,6 +142,11 @@ pub struct Tab {
     /// the pair's snapshot.
     snapshots: u64,
     marks: AgentMarks,
+    /// The tab's virtual WebAuthn authenticator, while its profile has one.
+    authenticator: Option<authenticator::TabAuthenticator>,
+    /// The agent chose the viewport's size (`open` with a size, `resize`): the window shows the page scaled down
+    /// instead of fitting the viewport to the window.
+    fixed_size: bool,
 }
 
 /// Two tabs in compare mode: page A and page B, driven with the same actions.
@@ -186,6 +192,11 @@ impl Tab {
         &self.marks
     }
 
+    /// Whether the agent chose the viewport's size (see [`Runtime::resize`]).
+    pub fn fixed_size(&self) -> bool {
+        self.fixed_size
+    }
+
     pub fn title(&self) -> String {
         self.page.title.borrow().clone()
     }
@@ -221,6 +232,10 @@ pub struct Runtime {
     policy: Option<Arc<Policy>>,
     pairs: BTreeMap<PairId, Pair>,
     next_pair: PairId,
+    /// Virtual WebAuthn authenticators by profile name (kept while the process runs, also without tabs).
+    authenticators: HashMap<String, authenticator::ProfileAuthenticator>,
+    /// Operations the runtime runs for itself (authenticator setup): their results are not reported.
+    internal_ops: HashSet<OpId>,
 }
 
 impl Runtime {
@@ -247,6 +262,8 @@ impl Runtime {
             policy: None,
             pairs: BTreeMap::new(),
             next_pair: 1,
+            authenticators: HashMap::new(),
+            internal_ops: HashSet::new(),
         }
     }
 
@@ -388,13 +405,7 @@ impl Runtime {
     /// Opens the session for `profile`, or returns the one already open: a profile directory can
     /// only be used by one request context at a time.
     pub fn open_session(&mut self, profile: &str) -> Result<SessionId, String> {
-        if profile.is_empty()
-            || profile.contains(['/', '\\'])
-            || profile.starts_with('.')
-            || profile == "default"
-        {
-            return Err(format!("invalid profile name: {profile:?}"));
-        }
+        check_profile_name(profile)?;
         if let Some(s) = self.sessions.values().find(|s| s.profile == profile && !s.closing) {
             return Ok(s.id);
         }
@@ -463,8 +474,10 @@ impl Runtime {
     // --- tabs --------------------------------------------------------------------------------
 
     /// Opens a tab in `session` with a viewport of `size` CSS pixels and starts loading `url`. Fails
-    /// with [`NOT_READY`] until the session's profile has started.
-    pub fn open_tab(&mut self, session: SessionId, url: &str, size: (u32, u32)) -> Result<TabId, String> {
+    /// with [`NOT_READY`] until the session's profile has started. `fixed`: the agent chose the size, and the
+    /// window keeps it (see [`Runtime::resize`]).
+    pub fn open_tab(&mut self, session: SessionId, url: &str, size: (u32, u32), fixed: bool) -> Result<TabId, String> {
+        check_size(size)?;
         let id = self.next_tab;
         let page = Rc::new(PageState::default());
         page.viewport.set(Some(Viewport { width: size.0, height: size.1, scale: self.display.scale }));
@@ -484,7 +497,10 @@ impl Runtime {
             events: self.events_tx.clone(),
             policy: self.policy.clone(),
         };
-        let browser = browser::create_browser(url, self.display, sinks, Some(&mut s.context))
+        // With a virtual authenticator, the page loads once the authenticator is ready.
+        let (first_url, authenticator) = self.initial_url(session, url);
+        let s = self.sessions.get_mut(&session).ok_or_else(|| format!("no session {session}"))?;
+        let browser = browser::create_browser(&first_url, self.display, sinks, Some(&mut s.context))
             .ok_or("cannot create browser")?;
         self.next_tab += 1;
         let devtools = browser.host().and_then(|h| devtools::attach(&h, id, self.events_tx.clone()));
@@ -506,8 +522,13 @@ impl Runtime {
                 ref_labels: Vec::new(),
                 snapshots: 0,
                 marks: AgentMarks::default(),
+                authenticator: None,
+                fixed_size: fixed,
             },
         );
+        if authenticator {
+            self.setup_new_tab(id, url);
+        }
         Ok(id)
     }
 
@@ -574,6 +595,23 @@ impl Runtime {
                 host.notify_screen_info_changed();
             }
             host.was_resized();
+        }
+        Ok(())
+    }
+
+    /// Gives the tab a viewport of `size` CSS pixels, like a person resizing the browser window (no device
+    /// emulation: the page sees a narrow desktop window, not a phone). With `fixed`, the window keeps that size
+    /// and shows the page scaled down; without, a shown window fits the viewport to itself again.
+    pub fn resize(&mut self, tab: TabId, size: (u32, u32), fixed: bool) -> Result<(), String> {
+        check_size(size)?;
+        let scale = self.tab(tab)?.page.viewport.get().map_or(self.display.scale, |vp| vp.scale);
+        self.set_viewport(tab, Viewport { width: size.0, height: size.1, scale })?;
+        let t = self.tab_mut(tab)?;
+        t.fixed_size = fixed;
+        // The agent's next mouse path starts inside the page.
+        let (x, y) = t.sched.mouse();
+        if x >= size.0 as i32 || y >= size.1 as i32 {
+            t.sched.set_mouse(size.0 as i32 / 2, size.1 as i32 / 2);
         }
         Ok(())
     }
@@ -776,6 +814,14 @@ impl Runtime {
         Ok((png, w, h))
     }
 
+    /// The size of the tab's latest frame in CSS pixels (`None` before the first paint).
+    pub fn frame_size(&self, tab: TabId) -> Result<Option<(u32, u32)>, String> {
+        let t = self.tab(tab)?;
+        let frame = t.page.frame.borrow();
+        let scale = t.page.viewport.get().map_or(1.0, |vp| vp.scale).max(f32::EPSILON);
+        Ok((frame.width > 0).then(|| ((frame.width as f32 / scale).round() as u32, (frame.height as f32 / scale).round() as u32)))
+    }
+
     /// Counts the tab's paints: unchanged while the page shows the same frame.
     pub fn frame_seq(&self, tab: TabId) -> Result<u64, String> {
         Ok(self.tab(tab)?.page.frame.borrow().seq)
@@ -868,12 +914,49 @@ impl Runtime {
         for event in engine {
             match event {
                 EngineEvent::DevToolsResult { id, ok, json, .. } => self.on_devtools_result(id, ok, &json),
+                EngineEvent::DevToolsEvent { tab, method, params } => self.on_webauthn_event(tab, &method, &params),
                 other => events.push(Event::Engine(other)),
             }
         }
+        let internal = &mut self.internal_ops;
+        self.done.retain(|e| !matches!(e, Event::OpDone { op, .. } if internal.remove(op)));
         events.append(&mut self.done);
         events
     }
+}
+
+/// The smallest and largest viewport an agent may ask for (CSS pixels). Frames grow with the size: a 3840×2160
+/// viewport is 33 MB per frame at 1x, 133 MB at 2x.
+pub const MIN_SIZE: (u32, u32) = (200, 200);
+pub const MAX_SIZE: (u32, u32) = (3840, 2160);
+
+/// Checks a viewport size against [`MIN_SIZE`] and [`MAX_SIZE`].
+pub fn check_size(size: (u32, u32)) -> Result<(), String> {
+    if size.0 < MIN_SIZE.0 || size.1 < MIN_SIZE.1 || size.0 > MAX_SIZE.0 || size.1 > MAX_SIZE.1 {
+        return Err(format!(
+            "size {}x{} is out of range ({}x{} to {}x{})",
+            size.0, size.1, MIN_SIZE.0, MIN_SIZE.1, MAX_SIZE.0, MAX_SIZE.1
+        ));
+    }
+    Ok(())
+}
+
+/// A size given as `WIDTHxHEIGHT` (`390x844`; `×` works too).
+pub fn parse_size(s: &str) -> Result<(u32, u32), String> {
+    let bad = || format!("size {s:?}: use WIDTHxHEIGHT in CSS pixels, e.g. \"390x844\"");
+    let (w, h) = s.trim().split_once(['x', 'X', '×']).ok_or_else(bad)?;
+    let size = (w.trim().parse().map_err(|_| bad())?, h.trim().parse().map_err(|_| bad())?);
+    check_size(size)?;
+    Ok(size)
+}
+
+/// A profile name is a directory under the profiles root: no path separators, not hidden, and not
+/// `default` (the global request context's).
+pub fn check_profile_name(profile: &str) -> Result<(), String> {
+    if profile.is_empty() || profile.contains(['/', '\\']) || profile.starts_with('.') || profile == "default" {
+        return Err(format!("invalid profile name: {profile:?}"));
+    }
+    Ok(())
 }
 
 /// `2026-12-04T16-30-00Z`: sortable, and valid in file names everywhere.
@@ -895,6 +978,20 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
     let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
     let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
     (yoe + era * 400 + i64::from(m <= 2), m, d)
+}
+
+#[cfg(test)]
+mod size_tests {
+    use super::*;
+
+    #[test]
+    fn parses_sizes_in_range() {
+        assert_eq!(parse_size("390x844"), Ok((390, 844)));
+        assert_eq!(parse_size(" 1280 × 800 "), Ok((1280, 800)));
+        assert!(parse_size("390").is_err());
+        assert!(parse_size("100x800").unwrap_err().contains("out of range"));
+        assert!(parse_size("4000x800").is_err());
+    }
 }
 
 #[cfg(test)]

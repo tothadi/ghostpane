@@ -87,6 +87,33 @@ migrated version), use compare mode instead of two tabs:
 pair alone makes the pair's references stale; take a pair snapshot again. Elements that change by themselves (a
 clock, an ad, a random id) make pixel differences: pass their CSS selectors as `mask` to `compare_open`.
 
+## Screen sizes
+
+To check a layout at another width (a phone, a tablet), give `open` a `size` (`"390x844"`) or call `resize` on the
+tab (or `pair`). The result says what the page reports; take a `screenshot` or `snapshot` after it. `resize` without
+`size` goes back to the default. Only the window size changes: the page still sees desktop Chrome (mouse, no touch,
+desktop user agent), so a site that picks its mobile version by user agent won't switch. Keep phone sizes to the
+user's own or test sites.
+
+## Passkeys (testing sign-up and sign-in)
+
+To test a site's passkey flow (registration, sign-in, a passkey as second factor, a confirmation step), turn on the
+virtual authenticator with `authenticator` before the page asks for a passkey: give `profile` before you `open`
+the page, or the `tab`. Without it, the page's passkey request hangs until the tab closes.
+
+- Every tab of the profile gets it, open and new. Passkeys a page creates are kept for the profile while GhostPane
+  runs (not after a restart) and work in every tab of it.
+- Click the page's own passkey buttons. The next tool result says what happened ("passkey created: localhost, user
+  anna", "passkey used: ... (sign count 3)"); `wait_for` the page's own message too.
+- Error paths: `user_verified: false` (the user fails the fingerprint or PIN check: the page gets NotAllowedError),
+  `fail: "signature"` (the server must reject the sign-in), `presence: false` (the user never confirms: the
+  request runs into the page's timeout). Call `authenticator` again without them to go back.
+- `passkeys` lists the profile's passkeys (site, user, sign count, id); `remove` takes an id or `"all"` (with `rp`,
+  one site's). `enabled: false` turns the authenticator off and keeps its passkeys.
+- Use it on the user's own or test sites: the page can tell an authenticator is there, and a passkey registered on a
+  real account is lost when GhostPane restarts.
+- The site must be served on a domain name (`localhost` works, `127.0.0.1` doesn't: WebAuthn needs a domain).
+
 ## When the tools aren't there or don't answer
 
 The plugin starts `ghostpane mcp --shared`, which connects to the GhostPane service on this machine. If the tools

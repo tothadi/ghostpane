@@ -218,6 +218,18 @@ png = base64.b64decode(result["content"][0]["data"])
 assert png[:8] == b"\x89PNG\r\n\x1a\n"
 _, found = tool("wait_for", tab=tab, text="fetched 2 items", timeout_ms=5000)
 assert found == "found"
+# The virtual authenticator (bench/local/authenticator.py tests passkeys on a page): on for the tab's profile, then off.
+_, on = tool("authenticator", tab=tab, user_verified=False)
+assert "on (internal, discoverable passkeys, user verification fails)" in on and f"tab {tab} ready" in on, on
+_, listed = tool("passkeys", tab=tab)
+assert "no passkeys" in listed, listed
+_, off = tool("authenticator", tab=tab, enabled=False)
+assert ": off" in off, off
+# Tab sizes (bench/local/viewport.py tests them): a phone's width, then back to the default.
+_, resized = tool("resize", tab=tab, size="390x844")
+assert "the page reports innerWidth × innerHeight = [390,844]" in resized, resized
+_, resized = tool("resize", tab=tab)
+assert "viewport 1280×800" in resized, resized
 tool("tabs")
 tool("close", tab=tab)
 
