@@ -23,6 +23,11 @@ differences (`common`, plus `macos` or `linux`), each with its reason. CI runs i
 preinstalled Chrome. Remove an entry once GhostPane matches Chrome; add one only with a reason. The Linux list is
 still empty: measure on a Linux desktop and fill it in.
 
+Chrome's major version is no listed difference: GhostPane's should match. While Chrome is one major version ahead
+(Chrome stable updates every four weeks, CEF follows some weeks later, and people run the previous version for weeks
+too), `--check` lets the user agent differ in that number only and says so; two versions behind fails, since then the
+CEF update (`.github/workflows/cef-update.yml`) is overdue.
+
 Measure on a real machine before and after any change that touches what a page can observe; the runner (virtual GPU
 and display) catches regressions but isn't a user's computer. Results go into [`../README.md`](../README.md).
 
