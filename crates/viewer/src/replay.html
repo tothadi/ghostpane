@@ -273,7 +273,9 @@ async function exportVideo() {
     const img = new Image(); img.src = `/recordings/${name}/frames/${f[2]}`;
     await img.decode(); return [f[0], img];
   }));
-  const W = images[0][1].naturalWidth, H = images[0][1].naturalHeight, BAR = 52;
+  // A resized tab's frames differ in size: the video takes the largest, and each frame keeps its proportions.
+  const W = Math.max(...images.map(([, i]) => i.naturalWidth)), H = Math.max(...images.map(([, i]) => i.naturalHeight));
+  const BAR = 52;
   const canvas = document.createElement("canvas");
   canvas.width = W; canvas.height = H + BAR;
   const ctx = canvas.getContext("2d");
@@ -290,8 +292,10 @@ async function exportVideo() {
     for (const [t, i] of images) { if (t <= ms) img = i; else break; }
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.fillStyle = "#18181c"; ctx.fillRect(0, 0, W, H + BAR);
-    ctx.drawImage(img, 0, 0, W, H);
-    ctx.setTransform(W / img.naturalWidth, 0, 0, H / img.naturalHeight, 0, 0);
+    const k = Math.min(W / img.naturalWidth, H / img.naturalHeight);
+    const dx = (W - img.naturalWidth * k) / 2, dy = (H - img.naturalHeight * k) / 2;
+    ctx.drawImage(img, dx, dy, img.naturalWidth * k, img.naturalHeight * k);
+    ctx.setTransform(k, 0, 0, k, dx, dy);
     drawMarks(ctx, marksAt(ms, tab));
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.fillStyle = "#f0f0f0"; ctx.font = "22px system-ui, -apple-system, sans-serif"; ctx.textBaseline = "middle";

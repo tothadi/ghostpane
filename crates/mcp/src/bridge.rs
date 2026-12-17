@@ -17,7 +17,11 @@ pub type ClientId = u64;
 #[derive(Debug)]
 pub enum Request {
     /// Opens a tab in the profile's session (the default profile when `None`).
-    OpenTab { profile: Option<String>, url: String },
+    /// With a `size` (CSS pixels) the tab keeps it in the window; without, it gets the server's size.
+    OpenTab { profile: Option<String>, url: String, size: Option<(u32, u32)> },
+    /// Gives the tab a viewport of `size` CSS pixels and keeps it; `None` goes back to the server's size, and a shown
+    /// window fits the viewport to itself again. Replies `{"width", "height"}`.
+    Resize { tab: TabId, size: Option<(u32, u32)> },
     Goto { tab: TabId, url: String },
     StartSnapshot { tab: TabId },
     StartClickRef { tab: TabId, reference: String },
@@ -113,6 +117,7 @@ impl Request {
             | Request::FrameRgba { tab }
             | Request::Console { tab, .. }
             | Request::PasskeyEvents { tab }
+            | Request::Resize { tab, .. }
             | Request::Close { tab } => Some(*tab),
             Request::ActionBegin { tab, .. }
             | Request::Show { tab }

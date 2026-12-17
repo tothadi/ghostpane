@@ -300,6 +300,9 @@ pub struct OpenArgs {
     url: String,
     /// Profile (cookies, storage) to use; profiles persist between runs. Default: the server's profile.
     profile: Option<String>,
+    /// Viewport size in CSS pixels, "WIDTHxHEIGHT" (e.g. "390x844" for a phone's width), kept until `resize`.
+    /// Default: the server's size; a shown window then fits the viewport to itself.
+    size: Option<String>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -319,6 +322,19 @@ pub struct CompareOpenArgs {
     reduce_motion: Option<bool>,
     /// CSS selectors of elements to leave out of the pixel comparison, e.g. a clock or an ad: `[".clock", "#ad"]`.
     mask: Option<Vec<String>>,
+    /// Viewport size of both pages in CSS pixels, "WIDTHxHEIGHT" (e.g. "390x844"). Default: the server's size.
+    size: Option<String>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+pub struct ResizeArgs {
+    #[serde(flatten)]
+    why: Why,
+    #[serde(flatten)]
+    on: On,
+    /// New viewport size in CSS pixels, "WIDTHxHEIGHT" (e.g. "390x844", "768x1024"). Leave out to go back to the
+    /// server's size.
+    size: Option<String>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -1202,10 +1218,11 @@ impl Ghostpane {
     }
 
     /// Opens a tab, retrying while its profile starts (a profile opened just now starts asynchronously).
-    async fn open_tab(&self, profile: Option<String>, url: &str) -> Result<(TabId, usize), String> {
+    async fn open_tab(&self, profile: Option<String>, url: &str, size: Option<&str>) -> Result<(TabId, usize), String> {
+        let size = size.map(ghostpane_core::parse_size).transpose()?;
         let deadline = Instant::now() + Duration::from_secs(15);
         loop {
-            match self.call(Request::OpenTab { profile: profile.clone(), url: url.to_string() }).await {
+            match self.call(Request::OpenTab { profile: profile.clone(), url: url.to_string(), size }).await {
                 Err(e) if e == ghostpane_core::NOT_READY && Instant::now() < deadline => {
                     tokio::time::sleep(Duration::from_millis(100)).await
                 }
@@ -1452,7 +1469,7 @@ impl Ghostpane {
                 return error(e);
             }
             let started = Instant::now();
-            let (tab, net_before) = match self.open_tab(a.profile.clone(), &a.url).await {
+            let (tab, net_before) = match self.open_tab(a.profile.clone(), &a.url, a.size.as_deref()).await {
                 Ok(v) => v,
                 Err(e) => return error(e),
             };
@@ -1474,7 +1491,9 @@ impl Ghostpane {
             }
             let started = Instant::now();
             let profile_b = a.profile_b.clone().or_else(|| a.profile.clone());
-            let (oa, ob) = tokio::join!(self.open_tab(a.profile.clone(), &a.url_a), self.open_tab(profile_b, &a.url_b));
+            let size = a.size.as_deref();
+            let (oa, ob) =
+                tokio::join!(self.open_tab(a.profile.clone(), &a.url_a, size), self.open_tab(profile_b, &a.url_b, size));
             let ((ta, before_a), (tb, before_b)) = match (oa, ob) {
                 (Ok(x), Ok(y)) => (x, y),
                 (oa, ob) => {
@@ -2034,6 +2053,50 @@ impl Ghostpane {
         }
         .await;
         self.end(log, text_result(result))
+    }
+
+    #[tool(description = "Resize a tab's viewport (CSS pixels), e.g. to a phone's width to check a responsive layout: \
+        \"390x844\". Only the size changes, like a person narrowing the browser window: the page still sees desktop \
+        Chrome (user agent, mouse, no touch), so a site that detects phones by those won't switch. The tab keeps the \
+        size (the window shows it scaled down); leave `size` out to go back to the default. On a pair, both pages. \
+        Returns the size the page reports. A phone-sized desktop window is unusual: keep it to your own or test \
+        sites.")]
+    async fn resize(&self, Parameters(a): Parameters<ResizeArgs>) -> Result<CallToolResult, McpError> {
+        let target = match self.target(&a.on).await {
+            Ok(t) => t,
+            Err(e) => return error(e),
+        };
+        let log = self.begin_on(&target, "resize", a.size.clone().unwrap_or_else(|| "default".into()), None, &a.why).await;
+        let result = async {
+            if matches!(&target, Target::Pair { sides, .. } if sides.len() < 2) {
+                return Err("a pair's pages keep one size: resize the pair without `side`".to_string());
+            }
+            let size = a.size.as_deref().map(ghostpane_core::parse_size).transpose()?;
+            let mut out = String::new();
+            for (tab, side) in target.tabs() {
+                let v = self.call(Request::Resize { tab, size }).await?;
+                let (w, h) = (v["width"].as_u64().unwrap_or(0), v["height"].as_u64().unwrap_or(0));
+                // The page lays out and paints again a moment later: report what it says once a frame of the new size
+                // is there, so a screenshot right after shows it.
+                let probe = "[innerWidth, innerHeight]".to_string();
+                let want = serde_json::json!([w, h]);
+                let deadline = Instant::now() + Duration::from_secs(3);
+                let mut seen = Value::Null;
+                while Instant::now() < deadline {
+                    seen = self.op(self.call(Request::StartEval { tab, expression: probe.clone() }).await).await?["value"].clone();
+                    let painted = self.status(tab, Instant::now()).await?["frame_size"] == want;
+                    if seen == want && painted {
+                        break;
+                    }
+                    tokio::time::sleep(POLL).await;
+                }
+                let name = side.map_or(format!("tab {tab}"), |s| format!("page {s:?} (tab {tab})"));
+                out.push_str(&format!("{name}: viewport {w}×{h}; the page reports innerWidth × innerHeight = {seen}\n"));
+            }
+            Ok(out)
+        }
+        .await;
+        self.end_on(log, text_result(result))
     }
 
     #[tool(description = "List open tabs with their URL, title and profile.")]

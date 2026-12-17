@@ -262,11 +262,11 @@ impl Host {
     fn reply(&mut self, client: ClientId, request: Request) -> Reply {
         let rt = &mut self.runtime;
         match request {
-            Request::OpenTab { profile, url } => {
+            Request::OpenTab { profile, url, size } => {
                 let session = self.session(profile)?;
                 // Responses from before this tab (other tabs of the session) aren't news.
                 let net_before = self.runtime.net(session)?.lock().unwrap().next_id();
-                let tab = self.runtime.open_tab(session, &url, self.size)?;
+                let tab = self.runtime.open_tab(session, &url, size.unwrap_or(self.size), size.is_some())?;
                 Ok(json!({ "tab": tab, "net_before": net_before }))
             }
             Request::Goto { tab, url } => rt.goto(tab, &url).map(|_| Value::Null),
@@ -314,6 +314,7 @@ impl Host {
                     "load_settled": rt.load_settled(tab, since)?,
                     "net_count": net_count,
                     "frame_seq": rt.frame_seq(tab)?,
+                    "frame_size": rt.frame_size(tab)?,
                     "console_next": rt.console_since(tab, u64::MAX)?.1,
                 }))
             }
@@ -325,6 +326,11 @@ impl Host {
             Request::AuthenticatorState { tab, profile } => {
                 let profile = self.profile_for(tab, profile)?;
                 Ok(self.runtime.authenticator_state(&profile).to_json())
+            }
+            Request::Resize { tab, size } => {
+                let (width, height) = size.unwrap_or(self.size);
+                self.runtime.resize(tab, (width, height), size.is_some())?;
+                Ok(json!({ "width": width, "height": height }))
             }
             Request::PasskeyEvents { tab } => Ok(json!(self.runtime.take_authenticator_events(tab))),
             Request::PasskeyRemove { tab, profile, id, rp } => {

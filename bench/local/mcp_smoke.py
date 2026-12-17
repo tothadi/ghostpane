@@ -225,6 +225,11 @@ _, listed = tool("passkeys", tab=tab)
 assert "no passkeys" in listed, listed
 _, off = tool("authenticator", tab=tab, enabled=False)
 assert ": off" in off, off
+# Tab sizes (bench/local/viewport.py tests them): a phone's width, then back to the default.
+_, resized = tool("resize", tab=tab, size="390x844")
+assert "the page reports innerWidth × innerHeight = [390,844]" in resized, resized
+_, resized = tool("resize", tab=tab)
+assert "viewport 1280×800" in resized, resized
 tool("tabs")
 tool("close", tab=tab)
 

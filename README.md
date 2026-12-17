@@ -188,7 +188,7 @@ without a desktop, `loginctl enable-linger` keeps the service running without a 
 
 `ghostpane mcp [--show] [--profile NAME] [--profiles DIR]` serves the tools over stdio: `open`, `goto`, `snapshot`,
 `click`, `type`, `press`, `scroll`, `wait_for`, `network_list`, `network_get`, `page_fetch`, `eval`, `screenshot`,
-`tabs`, `close`, `show`, `hide`, `handoff`, `compare_open`, `authenticator`, `passkeys`. Profiles (cookies, storage) persist in the profiles directory; one GhostPane process
+`tabs`, `close`, `show`, `hide`, `handoff`, `compare_open`, `authenticator`, `passkeys`, `resize`. Profiles (cookies, storage) persist in the profiles directory; one GhostPane process
 per directory. `snapshot` takes `find` to return only the matching lines of a large page (with their ancestors
 and contents; `a|b` finds either), and references stay those of the whole outline.
 
@@ -225,6 +225,15 @@ else into `compare-reports/` beside the profiles directory (the service's data d
 newest 50. A report keeps a pair's first 500 steps. Both builds should read the same data (the same backend or
 fixtures), or every difference is about the data. GhostPane can't freeze a page's clock or random values (that would
 mean touching the page's main world): mask such elements.
+
+**Tab sizes.** `open` and `compare_open` take a `size` (`"390x844"`, CSS pixels), and `resize` changes a tab's or a
+pair's viewport, e.g. to check a responsive layout at a phone's width; without `size` it goes back to the server's
+size (`--size`, 1280×800 by default). Only the size changes, like a person narrowing the browser window: the page
+still sees desktop Chrome (its user agent, a mouse, no touch), and the virtual Chrome window around the viewport
+follows it. Device emulation would be page-visible and wouldn't match the rest of the fingerprint. A tab whose size
+the agent chose keeps it in the window, which shows the page scaled down under its size, like a pair's pages; other
+tabs fit their viewport to the window. `resize` returns once the page reports the new size and a frame of that size
+is painted, so a screenshot right after shows it. Sizes go from 200×200 to 3840×2160.
 
 **Passkeys.** `authenticator` gives a profile a virtual WebAuthn authenticator, so an agent can test a site's passkey
 sign-up, sign-in and confirmation steps without a person. It is Chromium's own virtual authenticator, driven through
@@ -324,7 +333,7 @@ Planned: a one-shot `fetch` with extraction.
 | **M3** Remote viewer and MCP over HTTP ✅ | MCP over HTTP; live view in a browser for headless servers, with takeover and `handoff`; handoff notifications (webhook); recording and replay; domain allow and deny lists with approval for new domains, and a request log. |
 | **M4** Packaging and CI ✅ | CI on every push (macOS and Linux). Release binaries of the standard variant on GitHub: macOS through a Homebrew tap (ad-hoc signed), Linux as a `.deb` (sets up Chromium's sandbox), an AUR package (`ghostpane-bin`), a Homebrew formula and a tarball (rpath, `.desktop` file and icon; one package for desktops and servers). Tabs owned by the agent that opened them, with an idle timeout; a local service (`ghostpane service`, launchd or systemd) that agents share, and a Claude Code plugin with a skill. CEF update workflow. |
 | **Compare mode** ✅ (0.3) | Two builds of a UI as a pair (`compare_open`): the same actions in both pages at once with the same human-like input, paired outlines with one reference per element, the differences after every step (pixels, outline, responses, console), a report with the step images (`compare_report`), and both pages side by side in the window and the viewer. Everything is built into GhostPane, with no external tools. |
-| **Passkeys** (0.4) | A virtual WebAuthn authenticator per profile (`authenticator`, `passkeys`) for testing passkey flows: passkeys kept for the profile while GhostPane runs and shared by its tabs, failures on purpose for error paths. |
+| **Passkeys and tab sizes** (0.4) | A virtual WebAuthn authenticator per profile (`authenticator`, `passkeys`) for testing passkey flows: passkeys kept for the profile while GhostPane runs and shared by its tabs, failures on purpose for error paths. A viewport size per tab (`size` on `open` and `compare_open`, `resize`), e.g. a phone's width, kept in the window. |
 | **M5** Windows | The port (CEF start-up, the app folder, display information, the window and takeover), a package with `ghostpane.exe`, and CI on Windows x64. Waits for a Windows test machine. |
 | **M6** Own apt repository | A signed apt repository, so `apt upgrade` brings new versions. |
 | **M7** Codecs build | Patches for a custom CEF with proprietary codecs (Google Chrome client-hint brands, media permissions that prompt instead of deny), a `codecs` build switch in GhostPane, a local build and test against installed Chrome (fingerprint, H.264/AAC playback), and tested build instructions. Never released (codec patent licensing); a Linux build needs a machine with 16 GB or more of RAM. |
