@@ -104,8 +104,17 @@ impl WindowHost {
         }
     }
 
-    /// Switches the window to another tab.
+    /// Switches the window to another tab. Without one (the last tab closed) the window closes like with its close
+    /// button, and control goes back to the agent: an empty window has nothing to show or take over, and the next
+    /// `show` opens it again.
     pub fn follow(&mut self, runtime: &mut Runtime, tab: Option<TabId>) {
+        if tab.is_none() {
+            if self.view.is_some() {
+                self.hide();
+                runtime.hand_back();
+            }
+            return;
+        }
         let Some(view) = self.view.as_mut() else { return };
         view.invalidate();
         self.fit(runtime, tab);

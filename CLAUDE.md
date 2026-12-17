@@ -278,7 +278,8 @@ M5 (Windows), after the homelab RAM upgrade.
 * Control (`Runtime::control`): the user's click, wheel or key on the page in the window takes over
   (`user_takes_control`); the agent's queued input is cancelled (pressed buttons and keys are released) and core
   refuses agent input and navigation (`USER_IN_CONTROL`) until `hand_back` (the button, closing the window, `hide`,
-  or a handoff timing out). The MCP action tools wait for control up to a minute (`agent_turn`); `handoff` hands
+  a handoff timing out, or the window's last tab closing: `WindowHost::follow(None)` closes the window, since an
+  empty one has nothing to show). The MCP action tools wait for control up to a minute (`agent_turn`); `handoff` hands
   over with a message and waits. Mouse moves alone don't take over.
 * Remote viewer (`crates/viewer`): `/view` is one embedded page (`view.html`, no build step), `/view/ws` streams
   JSON state, the timeline and JPEG frames. The main thread only publishes (`Publisher::publish`, copies into
@@ -383,7 +384,9 @@ that window (`screencapture -l <window id>`), never the whole screen (the develo
   tabs close with their HTTP session and after the idle timeout, `bench/local/shared_service.py` the `mcp --shared`
   bridge, `bench/local/compare.py` compare mode (a pair on two local servers with different pages; run them
   headless), `bench/local/authenticator.py` the virtual authenticator (passkeys on a `localhost` page),
-  `bench/local/viewport.py` tab sizes (`--window` also checks the window; macOS or a Linux desktop). `bench/local/window_occluded.py` checks that a hidden window doesn't keep the page's
+  `bench/local/viewport.py` tab sizes (`--window` also checks the window; macOS or a Linux desktop),
+  `bench/local/window_last_tab.py` that the window closes with its last tab and with its close button (macOS with
+  a display, System Events). `bench/local/window_occluded.py` checks that a hidden window doesn't keep the page's
   frames (macOS with a display; run it after changes to the window). `bench/local/memory_guard.py` checks the
   memory limit's exit, message, webhook and that no helper outlives it.
 * `bench/perf/soak.py` runs GhostPane under steady load per scenario (idle, animated page, shown and covered window,

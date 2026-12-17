@@ -705,7 +705,7 @@ impl McpApp {
         if let Some(recorder) = self.recorder.as_mut() {
             recorder.record(&self.host.runtime);
         }
-        // The shown tab went away: follow the newest one.
+        // The shown tab went away: follow the newest one; without one the window closes.
         if self.shown_tab.is_some_and(|t| self.host.runtime.tab(t).is_err()) {
             self.shown_tab = self.host.runtime.tabs().last().map(|t| t.id);
             self.window.follow(&mut self.host.runtime, self.shown_tab);
