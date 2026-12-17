@@ -3,7 +3,7 @@
 GhostPane: an agent-first web browser in Rust, Chromium embedded via CEF, headless by default with a live view and
 user takeover on demand. **Read [README.md](README.md) first**: goals, architecture, roadmap.
 
-Status (2026-12-17): M4 done, compare mode (0.3) done. `ghostpane mcp` serves the browser tools to agents over stdio on macOS arm64 and Linux
+Status (2026-12-17): M4 done, compare mode (0.3) and passkeys and tab sizes (0.4) done. `ghostpane mcp` serves the browser tools to agents over stdio on macOS arm64 and Linux
 x86_64 (also without a display): sessions per profile, tabs, snapshots with references, human-like host input,
 network store, isolated-world eval; end-to-end run in `examples/sofascore/`. M0 benchmark and fingerprint results are
 in `bench/`; Windows is moved to M5. M2 (window UI): native `<select>` popups, an overlay with the agent's pointer,
@@ -13,9 +13,9 @@ display, webhook notifications, recording and replay (`--record DIR`), domain ru
 M4: CI on macOS and Linux, releases on merge to main (Homebrew cask and formula, `.deb`, tarball; AUR prepared),
 tabs per agent with an idle timeout, the local service (`ghostpane service`, `mcp --shared`), the Claude Code plugin
 and the CEF update workflow. Compare mode (#42): pairs of tabs, paired snapshots, differences per step, the report,
-the side-by-side window and viewer; example in `examples/compare/`. In progress for 0.4: a virtual passkey
-authenticator per profile (`authenticator`, `passkeys`) and tab sizes (`size` on `open`, `resize`). Next:
-M5 (Windows), after the homelab RAM upgrade.
+the side-by-side window and viewer; example in `examples/compare/`. 0.4: a virtual passkey authenticator per
+profile (`authenticator`, `passkeys`), tab sizes (`size` on `open`, `resize`), and the window closes with its last
+tab. Next: M5 (Windows), after the homelab RAM upgrade.
 
 ## Working with developers
 
