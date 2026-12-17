@@ -262,7 +262,8 @@ timeline on the right: each step with its reason, the element it acted on and wh
 agent's pointer, its clicks and the element it aims at are drawn by GhostPane, never into the page.
 
 Clicking, scrolling or typing on the page in the window takes over: the agent's actions wait (up to a minute) until
-you press "Hand back to agent" or close the window; reading tools keep working. With `handoff` the agent asks you for
+you press "Hand back to agent" or close the window; reading tools keep working. When the window's last tab closes
+(the agent is done, or its tabs timed out), the window closes too; the next `show` opens it again. With `handoff` the agent asks you for
 a step only you can do, such as a CAPTCHA or a login code: the window opens with its message, and the call returns
 when you hand back.
 

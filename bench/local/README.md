@@ -42,6 +42,11 @@ a denied domain (blocked, the agent told why), approval of a new domain through 
 the webhook notified, "Always" written to the rules file, the page loading afterwards) and the request log's verdicts.
 It ends with `domain rules test passed`; run it headless.
 
+Window and last tab (macOS, with a display): `python3 bench/local/window_last_tab.py` shows a tab, closes it (the
+window follows the other tab) and the last one (the window closes), then opens it again and presses its close button
+through System Events. Windows are counted through System Events, not on the screen. It ends with
+`window last tab: ok`.
+
 Window memory (macOS, with a display): `python3 bench/local/window_occluded.py` opens `spinner.html` (it repaints
 every frame) in a shown window, hides the app through System Events (the terminal may ask for permission to control
 it) and samples GhostPane's physical footprint for 20 seconds. A window behind others gets no surface to draw into;
