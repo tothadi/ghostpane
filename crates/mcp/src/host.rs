@@ -239,6 +239,22 @@ impl Host {
         Ok(id)
     }
 
+    /// The profile a request is about: the tab's, else the one named, else the default.
+    fn profile_for(&self, tab: Option<TabId>, profile: Option<String>) -> Result<String, String> {
+        if let Some(tab) = tab {
+            let session = self.session_of(tab)?;
+            return self
+                .runtime
+                .sessions()
+                .find(|s| s.id == session)
+                .map(|s| s.profile.clone())
+                .ok_or_else(|| format!("no session {session}"));
+        }
+        let profile = profile.unwrap_or_else(|| self.default_profile.clone());
+        ghostpane_core::check_profile_name(&profile)?;
+        Ok(profile)
+    }
+
     fn session_of(&self, tab: TabId) -> Result<SessionId, String> {
         Ok(self.runtime.tab(tab)?.session)
     }
@@ -300,6 +316,21 @@ impl Host {
                     "frame_seq": rt.frame_seq(tab)?,
                     "console_next": rt.console_since(tab, u64::MAX)?.1,
                 }))
+            }
+            Request::AuthenticatorSet { tab, profile, options } => {
+                let profile = self.profile_for(tab, profile)?;
+                self.runtime.set_authenticator(&profile, options)?;
+                Ok(self.runtime.authenticator_state(&profile).to_json())
+            }
+            Request::AuthenticatorState { tab, profile } => {
+                let profile = self.profile_for(tab, profile)?;
+                Ok(self.runtime.authenticator_state(&profile).to_json())
+            }
+            Request::PasskeyEvents { tab } => Ok(json!(self.runtime.take_authenticator_events(tab))),
+            Request::PasskeyRemove { tab, profile, id, rp } => {
+                let profile = self.profile_for(tab, profile)?;
+                let removed = self.runtime.remove_credentials(&profile, id.as_deref(), rp.as_deref());
+                Ok(json!({ "removed": removed }))
             }
             Request::NetList { tab, since, url_contains, limit, own } => {
                 let session = self.session_of(tab)?;

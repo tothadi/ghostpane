@@ -30,6 +30,9 @@ pub enum EngineEvent {
     /// Result of an in-process DevTools call (see [`crate::devtools`]): `json` is the result object,
     /// or the error object when `ok` is false.
     DevToolsResult { tab: BrowserKey, id: i32, ok: bool, json: Vec<u8> },
+    /// A DevTools event of a domain the runtime enabled (see [`crate::devtools`]); only `WebAuthn.*` events are
+    /// passed on.
+    DevToolsEvent { tab: BrowserKey, method: String, params: Vec<u8> },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

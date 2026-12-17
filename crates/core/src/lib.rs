@@ -5,6 +5,7 @@
 //! input scheduler. Everything here runs on the CEF UI thread (the main thread): callers drive the
 //! runtime with [`Runtime::tick`] after every round of the engine's message loop.
 
+pub mod authenticator;
 pub mod compare;
 mod ops;
 pub mod pixeldiff;
@@ -27,7 +28,7 @@ use ghostpane_engine::devtools;
 use ghostpane_engine::display::Display;
 use ghostpane_engine::input::{Scheduler, Step};
 use ghostpane_engine::policy::Policy;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -141,6 +142,8 @@ pub struct Tab {
     /// the pair's snapshot.
     snapshots: u64,
     marks: AgentMarks,
+    /// The tab's virtual WebAuthn authenticator, while its profile has one.
+    authenticator: Option<authenticator::TabAuthenticator>,
 }
 
 /// Two tabs in compare mode: page A and page B, driven with the same actions.
@@ -221,6 +224,10 @@ pub struct Runtime {
     policy: Option<Arc<Policy>>,
     pairs: BTreeMap<PairId, Pair>,
     next_pair: PairId,
+    /// Virtual WebAuthn authenticators by profile name (kept while the process runs, also without tabs).
+    authenticators: HashMap<String, authenticator::ProfileAuthenticator>,
+    /// Operations the runtime runs for itself (authenticator setup): their results are not reported.
+    internal_ops: HashSet<OpId>,
 }
 
 impl Runtime {
@@ -247,6 +254,8 @@ impl Runtime {
             policy: None,
             pairs: BTreeMap::new(),
             next_pair: 1,
+            authenticators: HashMap::new(),
+            internal_ops: HashSet::new(),
         }
     }
 
@@ -388,13 +397,7 @@ impl Runtime {
     /// Opens the session for `profile`, or returns the one already open: a profile directory can
     /// only be used by one request context at a time.
     pub fn open_session(&mut self, profile: &str) -> Result<SessionId, String> {
-        if profile.is_empty()
-            || profile.contains(['/', '\\'])
-            || profile.starts_with('.')
-            || profile == "default"
-        {
-            return Err(format!("invalid profile name: {profile:?}"));
-        }
+        check_profile_name(profile)?;
         if let Some(s) = self.sessions.values().find(|s| s.profile == profile && !s.closing) {
             return Ok(s.id);
         }
@@ -484,7 +487,10 @@ impl Runtime {
             events: self.events_tx.clone(),
             policy: self.policy.clone(),
         };
-        let browser = browser::create_browser(url, self.display, sinks, Some(&mut s.context))
+        // With a virtual authenticator, the page loads once the authenticator is ready.
+        let (first_url, authenticator) = self.initial_url(session, url);
+        let s = self.sessions.get_mut(&session).ok_or_else(|| format!("no session {session}"))?;
+        let browser = browser::create_browser(&first_url, self.display, sinks, Some(&mut s.context))
             .ok_or("cannot create browser")?;
         self.next_tab += 1;
         let devtools = browser.host().and_then(|h| devtools::attach(&h, id, self.events_tx.clone()));
@@ -506,8 +512,12 @@ impl Runtime {
                 ref_labels: Vec::new(),
                 snapshots: 0,
                 marks: AgentMarks::default(),
+                authenticator: None,
             },
         );
+        if authenticator {
+            self.setup_new_tab(id, url);
+        }
         Ok(id)
     }
 
@@ -868,12 +878,24 @@ impl Runtime {
         for event in engine {
             match event {
                 EngineEvent::DevToolsResult { id, ok, json, .. } => self.on_devtools_result(id, ok, &json),
+                EngineEvent::DevToolsEvent { tab, method, params } => self.on_webauthn_event(tab, &method, &params),
                 other => events.push(Event::Engine(other)),
             }
         }
+        let internal = &mut self.internal_ops;
+        self.done.retain(|e| !matches!(e, Event::OpDone { op, .. } if internal.remove(op)));
         events.append(&mut self.done);
         events
     }
+}
+
+/// A profile name is a directory under the profiles root: no path separators, not hidden, and not
+/// `default` (the global request context's).
+pub fn check_profile_name(profile: &str) -> Result<(), String> {
+    if profile.is_empty() || profile.contains(['/', '\\']) || profile.starts_with('.') || profile == "default" {
+        return Err(format!("invalid profile name: {profile:?}"));
+    }
+    Ok(())
 }
 
 /// `2026-12-04T16-30-00Z`: sortable, and valid in file names everywhere.

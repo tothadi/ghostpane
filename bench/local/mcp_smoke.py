@@ -218,6 +218,13 @@ png = base64.b64decode(result["content"][0]["data"])
 assert png[:8] == b"\x89PNG\r\n\x1a\n"
 _, found = tool("wait_for", tab=tab, text="fetched 2 items", timeout_ms=5000)
 assert found == "found"
+# The virtual authenticator (bench/local/authenticator.py tests passkeys on a page): on for the tab's profile, then off.
+_, on = tool("authenticator", tab=tab, user_verified=False)
+assert "on (internal, discoverable passkeys, user verification fails)" in on and f"tab {tab} ready" in on, on
+_, listed = tool("passkeys", tab=tab)
+assert "no passkeys" in listed, listed
+_, off = tool("authenticator", tab=tab, enabled=False)
+assert ": off" in off, off
 tool("tabs")
 tool("close", tab=tab)
 

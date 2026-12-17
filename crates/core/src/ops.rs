@@ -158,6 +158,17 @@ impl Runtime {
         Ok(op)
     }
 
+    /// Starts an operation the runtime runs for itself: its result is dropped, not reported.
+    pub(crate) fn start_internal(&mut self, tab: TabId, first: Next) {
+        if self.tab(tab).is_err() {
+            return;
+        }
+        let op = self.next_op;
+        self.next_op += 1;
+        self.internal_ops.insert(op);
+        self.drive(op, tab, first);
+    }
+
     fn drive(&mut self, op: OpId, tab: TabId, next: Next) {
         match next {
             Next::Done(result) => self.done.push(Event::OpDone { op, tab, result }),
