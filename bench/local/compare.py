@@ -186,9 +186,12 @@ try:
 
     # The same seed and the same layout: the same mouse path in both pages. Chromium coalesces mouse moves per
     # frame, so each page sees most of the points, not always the same ones; separate seeds would share almost none.
+    # How many points arrive depends on the machine's frame rate: a busy CI runner delivered 7 of a path that gives
+    # dozens locally. Three are enough: the last one is the target, and two more points equal in both pages don't
+    # happen by chance.
     moves = ok(s.tool("eval", pair=pair, expression="document.body.dataset.moves"))
     paths = [p.rstrip(";").split(";") for p in re.findall(r'"([0-9,;]+)"', moves)]
-    assert len(paths) == 2 and min(map(len, paths)) > 10, moves
+    assert len(paths) == 2 and min(map(len, paths)) >= 3, moves
     shared = len(set(paths[0]) & set(paths[1])) / min(map(len, paths))
     assert paths[0][-1] == paths[1][-1] and shared >= 0.8, moves
     print(f"same mouse path in both pages: {len(paths[0])} and {len(paths[1])} moves, {shared:.0%} shared")
