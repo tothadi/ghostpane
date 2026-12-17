@@ -23,6 +23,11 @@ MCP: with the same server running, `python3 bench/local/mcp_smoke.py` starts `gh
 `MCP smoke test passed`. With `--http` it starts `ghostpane serve` on a free port with a random token instead, checks
 that a request without the token gets 401, and runs the same calls over streamable HTTP.
 
+Passkeys: `python3 bench/local/authenticator.py` serves a page with WebAuthn buttons on `localhost`, turns the
+virtual authenticator on for a profile and clicks through registration and sign-in in two tabs (the page checks each
+signature with WebCrypto), failed verification, a bad signature, off and on, and removal. It ends with
+`authenticator: ok`.
+
 Remote viewer: `python3 bench/local/viewer_handoff.py` runs `ghostpane serve` with a webhook, lets an agent call
 `handoff`, and plays the user through the viewer's WebSocket (click into the field, type, hand back). It checks the
 handoff's result, the typed text and the notification body, and ends with `viewer handoff test passed`. Run it on a

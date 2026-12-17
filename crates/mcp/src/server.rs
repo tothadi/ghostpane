@@ -1,7 +1,7 @@
 //! The MCP tools. Each tool sends quick requests over the bridge and waits by polling, so the
 //! browser keeps running on the main thread.
 
-use crate::bridge::{Bridge, PairId, Request, TabId};
+use crate::bridge::{AuthenticatorOptions, Bridge, PairId, Request, TabId};
 use crate::report;
 use base64::Engine as _;
 use rmcp::handler::server::router::tool::ToolRouter;
@@ -66,6 +66,88 @@ fn page_data(source: &str, content: &str) -> String {
     let content = content.replace("</page-data>", "<\\/page-data>");
     let source = source.replace('"', "%22");
     format!("<page-data source=\"{source}\">\n{content}\n</page-data>")
+}
+
+fn text_result(r: Result<String, String>) -> Result<CallToolResult, McpError> {
+    match r {
+        Ok(text) => Ok(CallToolResult::success(vec![ContentBlock::text(text)])),
+        Err(e) => error(e),
+    }
+}
+
+/// The authenticator's settings in words, for the timeline and tool results.
+fn describe_options(o: &AuthenticatorOptions) -> String {
+    let mut parts = vec![o.transport.clone()];
+    if o.resident_key {
+        parts.push("discoverable passkeys".into());
+    }
+    parts.push(match (o.user_verification, o.user_verified) {
+        (false, _) => "no user verification".into(),
+        (true, true) => "user verification passes".into(),
+        (true, false) => "user verification fails".into(),
+    });
+    if !o.presence {
+        parts.push("the user never confirms presence".into());
+    }
+    if let Some(f) = &o.fail {
+        parts.push(format!("answers with a bad {}", f.replace('_', " ")));
+    }
+    parts.join(", ")
+}
+
+/// A profile's authenticator state for the agent; site and user names come from pages.
+fn authenticator_text(state: &Value) -> String {
+    let profile = state["profile"].as_str().unwrap_or("");
+    let mut out = match state["options"].as_object() {
+        None => format!("virtual authenticator of profile {profile}: off\n"),
+        Some(_) => {
+            let o = &state["options"];
+            let options = AuthenticatorOptions {
+                transport: o["transport"].as_str().unwrap_or("").into(),
+                resident_key: o["resident_key"] == true,
+                user_verification: o["user_verification"] == true,
+                user_verified: o["user_verified"] == true,
+                presence: o["presence"] == true,
+                fail: o["fail"].as_str().map(str::to_string),
+            };
+            format!("virtual authenticator of profile {profile}: on ({})\n", describe_options(&options))
+        }
+    };
+    let tabs = state["tabs"].as_array().cloned().unwrap_or_default();
+    if !tabs.is_empty() {
+        let list: Vec<String> = tabs
+            .iter()
+            .map(|t| match t["error"].as_str() {
+                Some(e) => format!("tab {} failed: {e}", t["tab"]),
+                None if t["ready"] == true => format!("tab {} ready", t["tab"]),
+                None => format!("tab {} not ready yet", t["tab"]),
+            })
+            .collect();
+        out.push_str(&format!("tabs: {}\n", list.join(", ")));
+    }
+    let credentials = state["credentials"].as_array().cloned().unwrap_or_default();
+    if credentials.is_empty() {
+        out.push_str("no passkeys\n");
+    } else {
+        let lines: Vec<String> = credentials
+            .iter()
+            .map(|c| {
+                format!(
+                    "{} user {:?} ({:?}) sign count {}{} id {}",
+                    c["rp"].as_str().unwrap_or(""),
+                    c["user"].as_str().unwrap_or(""),
+                    c["display_name"].as_str().unwrap_or(""),
+                    c["sign_count"],
+                    if c["discoverable"] == true { "" } else { ", not discoverable" },
+                    c["id"].as_str().unwrap_or("")
+                )
+            })
+            .collect();
+        out.push_str(&format!("passkeys ({}):\n", lines.len()));
+        out.push_str(&page_data("passkeys", &lines.join("\n")));
+        out.push('\n');
+    }
+    out
 }
 
 fn clip(s: &str, max: usize) -> (String, bool) {
@@ -387,6 +469,53 @@ pub struct EvalArgs {
     expression: String,
 }
 
+/// Which profile's authenticator: the tab's (or the pair's pages'), else `profile`, else the server's profile.
+#[derive(Deserialize, schemars::JsonSchema)]
+pub struct ProfileOn {
+    /// Tab id: its profile.
+    tab: Option<TabId>,
+    /// Pair id: the profiles of its pages.
+    pair: Option<PairId>,
+    /// Profile name, without a tab (e.g. before opening the page). Default: the server's profile.
+    profile: Option<String>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+pub struct AuthenticatorArgs {
+    #[serde(flatten)]
+    why: Why,
+    #[serde(flatten)]
+    on: ProfileOn,
+    /// false turns the authenticator off (its passkeys are kept for when it comes back). Default true.
+    enabled: Option<bool>,
+    /// "internal" (built into the device, like Touch ID; default), "usb", "nfc", "ble" or "hybrid" (a phone).
+    transport: Option<String>,
+    /// Can store discoverable credentials (passkeys for sign-in without a user name). Default true.
+    resident_key: Option<bool>,
+    /// Supports user verification (fingerprint or PIN). Default true.
+    user_verification: Option<bool>,
+    /// The user passes verification. false: requests that require it fail (NotAllowedError). Default true.
+    user_verified: Option<bool>,
+    /// The user confirms presence (touches the key) by themselves. false: requests wait until the page's timeout.
+    /// Default true.
+    presence: Option<bool>,
+    /// Answer wrongly on purpose, to test the server: "signature" (a bad signature), "user_verification" (UV flag
+    /// unset) or "user_presence" (UP flag unset). Leave out for correct answers.
+    fail: Option<String>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+pub struct PasskeysArgs {
+    #[serde(flatten)]
+    why: Why,
+    #[serde(flatten)]
+    on: ProfileOn,
+    /// Remove a passkey: its id (as listed), or "all". With `rp`, only that site's.
+    remove: Option<String>,
+    /// Relying party (site domain, e.g. "localhost"): list or remove only its passkeys.
+    rp: Option<String>,
+}
+
 #[derive(Deserialize, schemars::JsonSchema)]
 pub struct ShowArgs {
     #[serde(flatten)]
@@ -518,6 +647,7 @@ impl Ghostpane {
         }
         out.push_str(&page_data(s["url"].as_str().unwrap_or(""), &format!("title: {}", s["title"].as_str().unwrap_or(""))));
         out.push('\n');
+        out.push_str(&self.passkey_events(tab, s["url"].as_str().unwrap_or("")).await);
         // The tab's own responses: other tabs of the profile (a pair's other page) share its network store.
         let list = self
             .call(Request::NetList { tab, since: net_before, url_contains: None, limit: 30, own: true })
@@ -541,6 +671,39 @@ impl Ghostpane {
             }
         }
         Ok(out)
+    }
+
+    /// What the tab's virtual authenticator did since the last tool result, one line each; site and user names
+    /// come from the page.
+    async fn passkey_events(&self, tab: TabId, url: &str) -> String {
+        let events = self.call(Request::PasskeyEvents { tab }).await.unwrap_or(Value::Null);
+        let lines: Vec<&str> = events.as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+        if lines.is_empty() { String::new() } else { format!("{}\n", page_data(url, &lines.join("\n"))) }
+    }
+
+    /// The profiles `on` names: its tab's, its pair's pages', or the named (or default) one.
+    async fn profiles(&self, on: &ProfileOn) -> Result<Vec<String>, String> {
+        let tabs = match (on.tab, on.pair, &on.profile) {
+            (None, None, profile) => {
+                let s = self.call(Request::AuthenticatorState { tab: None, profile: profile.clone() }).await?;
+                return Ok(vec![s["profile"].as_str().unwrap_or("").to_string()]);
+            }
+            (Some(tab), None, None) => vec![tab],
+            (None, Some(pair), None) => {
+                let v = self.call(Request::PairTabs { pair }).await?;
+                ["a", "b"].iter().filter_map(|k| v[*k].as_u64().map(|t| t as TabId)).collect()
+            }
+            _ => return Err("pass one of `tab`, `pair` or `profile`".into()),
+        };
+        let mut profiles: Vec<String> = Vec::new();
+        for tab in tabs {
+            let s = self.call(Request::AuthenticatorState { tab: Some(tab), profile: None }).await?;
+            let p = s["profile"].as_str().unwrap_or("").to_string();
+            if !profiles.contains(&p) {
+                profiles.push(p);
+            }
+        }
+        Ok(profiles)
     }
 
     /// Waits while the user has control of the browser (up to [`USER_WAIT`]).
@@ -1122,7 +1285,9 @@ impl Ghostpane {
                 found_response = list.is_ok_and(|l| l["items"].as_array().is_some_and(|i| !i.is_empty()));
             }
             if found_text && found_response {
-                return Ok("found".into());
+                let url = self.status(tab, Instant::now()).await.map(|s| s["url"].as_str().unwrap_or("").to_string());
+                let events = self.passkey_events(tab, &url.unwrap_or_default()).await;
+                return Ok(if events.is_empty() { "found".into() } else { format!("found\n{events}") });
             }
             if Instant::now() > deadline {
                 return Err(format!("timed out (text found: {found_text}, response found: {found_response})"));
@@ -1796,6 +1961,79 @@ impl Ghostpane {
         let log = self.begin_on(&target, "eval", short(&a.expression, 80), None, &a.why).await;
         let result = self.run(&target, Compare::No, |tab| self.eval_one(tab, a.expression.clone())).await;
         self.end_on(log, result)
+    }
+
+    #[tool(description = "Virtual passkey authenticator (WebAuthn) for a profile, to test passkey sign-up, sign-in \
+        and confirmation flows: pages' passkey requests then succeed without a person. Every tab of the profile, open \
+        and new, gets it; passkeys a page creates are kept for the profile while GhostPane runs and show in every \
+        tab. Turn it on before the page asks for a passkey: a request made without it hangs until the tab closes. \
+        Settings make the user fail verification or the authenticator answer wrongly, to test error paths. The page \
+        can tell an authenticator is there, so use it on your own or test sites. Action results report what it \
+        did (\"passkey created\", \"passkey used\").")]
+    async fn authenticator(&self, Parameters(a): Parameters<AuthenticatorArgs>) -> Result<CallToolResult, McpError> {
+        let options = (a.enabled != Some(false)).then(|| {
+            let d = AuthenticatorOptions::default();
+            AuthenticatorOptions {
+                transport: a.transport.clone().unwrap_or(d.transport),
+                resident_key: a.resident_key.unwrap_or(d.resident_key),
+                user_verification: a.user_verification.unwrap_or(d.user_verification),
+                user_verified: a.user_verified.unwrap_or(d.user_verified),
+                presence: a.presence.unwrap_or(d.presence),
+                fail: a.fail.clone(),
+            }
+        });
+        let detail = match &options {
+            Some(o) => describe_options(o),
+            None => "off".into(),
+        };
+        let log = self.begin(a.on.tab, "authenticator", detail, None, &a.why).await;
+        let result = async {
+            let mut out = String::new();
+            for profile in self.profiles(&a.on).await? {
+                let set = Request::AuthenticatorSet { tab: None, profile: Some(profile.clone()), options: options.clone() };
+                let mut state = self.call(set).await?;
+                // The tabs' setups take a few DevTools calls each.
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while options.is_some()
+                    && Instant::now() < deadline
+                    && state["tabs"].as_array().into_iter().flatten().any(|t| t["ready"] != true)
+                {
+                    tokio::time::sleep(POLL).await;
+                    state = self.call(Request::AuthenticatorState { tab: None, profile: Some(profile.clone()) }).await?;
+                }
+                out.push_str(&authenticator_text(&state));
+            }
+            Ok(out)
+        }
+        .await;
+        self.end(log, text_result(result))
+    }
+
+    #[tool(description = "List the passkeys of a profile's virtual authenticator (see `authenticator`): site, user, \
+        sign count and id; private keys are never shown. `remove` deletes one (by id) or \"all\" (with `rp`, a \
+        site's), from every tab of the profile.")]
+    async fn passkeys(&self, Parameters(a): Parameters<PasskeysArgs>) -> Result<CallToolResult, McpError> {
+        let detail = a.remove.as_ref().map_or(String::new(), |r| format!("remove {r}"));
+        let log = self.begin(a.on.tab, "passkeys", detail, None, &a.why).await;
+        let result = async {
+            let mut out = String::new();
+            for profile in self.profiles(&a.on).await? {
+                if let Some(remove) = &a.remove {
+                    let id = (remove != "all").then(|| remove.clone());
+                    let request = Request::PasskeyRemove { tab: None, profile: Some(profile.clone()), id, rp: a.rp.clone() };
+                    let removed = self.call(request).await?;
+                    out.push_str(&format!("removed {} passkey(s) from profile {profile}\n", removed["removed"]));
+                }
+                let mut state = self.call(Request::AuthenticatorState { tab: None, profile: Some(profile) }).await?;
+                if let (Some(rp), Some(list)) = (&a.rp, state["credentials"].as_array_mut()) {
+                    list.retain(|c| c["rp"].as_str() == Some(rp.as_str()));
+                }
+                out.push_str(&authenticator_text(&state));
+            }
+            Ok(out)
+        }
+        .await;
+        self.end(log, text_result(result))
     }
 
     #[tool(description = "List open tabs with their URL, title and profile.")]

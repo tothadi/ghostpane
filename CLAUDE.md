@@ -3,7 +3,7 @@
 GhostPane: an agent-first web browser in Rust, Chromium embedded via CEF, headless by default with a live view and
 user takeover on demand. **Read [README.md](README.md) first**: goals, architecture, roadmap.
 
-Status (2026-12-09): M4 done, compare mode (0.3) done. `ghostpane mcp` serves the browser tools to agents over stdio on macOS arm64 and Linux
+Status (2026-12-17): M4 done, compare mode (0.3) done. `ghostpane mcp` serves the browser tools to agents over stdio on macOS arm64 and Linux
 x86_64 (also without a display): sessions per profile, tabs, snapshots with references, human-like host input,
 network store, isolated-world eval; end-to-end run in `examples/sofascore/`. M0 benchmark and fingerprint results are
 in `bench/`; Windows is moved to M5. M2 (window UI): native `<select>` popups, an overlay with the agent's pointer,
@@ -13,8 +13,9 @@ display, webhook notifications, recording and replay (`--record DIR`), domain ru
 M4: CI on macOS and Linux, releases on merge to main (Homebrew cask and formula, `.deb`, tarball; AUR prepared),
 tabs per agent with an idle timeout, the local service (`ghostpane service`, `mcp --shared`), the Claude Code plugin
 and the CEF update workflow. Compare mode (#42): pairs of tabs, paired snapshots, differences per step, the report,
-the side-by-side window and viewer; example in `examples/compare/`. Next: M5 (Windows), after the homelab RAM
-upgrade.
+the side-by-side window and viewer; example in `examples/compare/`. In progress for 0.4: a virtual passkey
+authenticator per profile (`authenticator`, `passkeys`), then tab sizes (a viewport per tab, e.g. a phone's). Next:
+M5 (Windows), after the homelab RAM upgrade.
 
 ## Working with developers
 
@@ -132,6 +133,22 @@ upgrade.
   `compare_report` writes `report.html` (`crates/mcp/src/report.rs`: escaped page text, links only to its own file
   names) and `report.json`. The directory comes from the host (`Request::CompareRoot`): the recording's `compare/`,
   else `compare-reports/` beside the profiles directory, pruned to the newest 50.
+* Virtual authenticator (`authenticator`, `passkeys`; `crates/core/src/authenticator.rs`): Chromium's DevTools
+  `WebAuthn` domain, in-process, `enableUI: false`. Its authenticators belong to a tab; GhostPane keeps the
+  credentials per profile in `Runtime::authenticators` (in memory, at most 100 per profile, private keys never in a
+  tool result) and gives every tab of the profile one, also new ones: `open_tab` then creates the browser with an
+  empty URL and loads the page when the setup's last call returned (`TabAuthenticator::pending_url`). A WebAuthn
+  request without an authenticator hangs past its timeout (seen 50+ s with `timeout: 2000`, CEF 158) and blocks the
+  tab's later requests ("A request is already pending"): Chrome's request dialog has no window in OSR. The engine
+  passes on only `WebAuthn.*` DevTools events (`EngineEvent::DevToolsEvent`); `credentialAdded`, `credentialAsserted`
+  and `credentialUpdated` update the profile's copy and the other tabs'. A sign count only goes up through
+  `removeCredential` + `addCredential` (`addCredential` refuses an id it has); the removal's own `credentialDeleted`
+  is ignored (`TabAuthenticator::replacing`), and an unchanged credential ends the echo of `addCredential`. DevTools
+  gives credential ids in standard base64, pages in base64url. Setup chains run as internal operations
+  (`Runtime::start_internal`: their results are dropped, not reported) and carry a generation, so a newer setup
+  wins. The registration counts too: the first sign-in's sign count is 2. The relying party must be a domain:
+  `localhost` works, `127.0.0.1` doesn't. Events wait in the tab (at most 20) for the next tool result
+  (`PasskeyEvents`): the passkey is made a moment after the click that asked for it.
 * MCP actions on one tab take turns (a per-tab lock in the server): agents send tool calls in parallel, and a click
   measured while an earlier click is still closing a dialog lands on the dialog.
 * Tab ownership (`crates/mcp/src/host.rs`): every MCP client (the stdio connection, each HTTP session) has its own
@@ -183,7 +200,8 @@ upgrade.
   positions; `network_get` on a dropped id says so.
 * Long-lived state needs a bound (the service runs for weeks): the network store above, the timeline (500 actions),
   refused hosts (1000), click marks (TTL), pending DevTools calls and domain questions (expire), uncollected operation
-  results in `Host` (10 min), idle-closed tab ids (1000). Give anything new that grows per request, response, tab or
+  results in `Host` (10 min), idle-closed tab ids (1000), passkeys (100 per profile) and unreported authenticator
+  events (20 per tab). Give anything new that grows per request, response, tab or
   frame a limit too, and check it with the memory guard's numbers in mind.
 * macOS needs an `.app` bundle with `Chromium Embedded Framework.framework` and helper apps (`ghostpane Helper.app`,
   `… Helper (GPU)`, `(Renderer)`, `(Plugin)`, `(Alerts)`); the same binary is the subprocess entry point on every OS.
@@ -355,7 +373,7 @@ that window (`screencapture -l <window id>`), never the whole screen (the develo
   `bench/local/domain_rules.py` the domain rules, approval and request log, `bench/local/tab_ownership.py` that
   tabs close with their HTTP session and after the idle timeout, `bench/local/shared_service.py` the `mcp --shared`
   bridge, `bench/local/compare.py` compare mode (a pair on two local servers with different pages; run them
-  headless). `bench/local/window_occluded.py` checks that a hidden window doesn't keep the page's
+  headless), `bench/local/authenticator.py` the virtual authenticator (passkeys on a `localhost` page). `bench/local/window_occluded.py` checks that a hidden window doesn't keep the page's
   frames (macOS with a display; run it after changes to the window). `bench/local/memory_guard.py` checks the
   memory limit's exit, message, webhook and that no helper outlives it.
 * `bench/perf/soak.py` runs GhostPane under steady load per scenario (idle, animated page, shown and covered window,

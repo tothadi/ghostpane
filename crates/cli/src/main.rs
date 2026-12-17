@@ -966,7 +966,7 @@ fn print_engine_event(event: &EngineEvent) {
             println!("event {} id={id} status={status} bytes={bytes} url={url}", kind.as_str())
         }
         EngineEvent::CaptureFailed { tab, url } => println!("event capture-failed tab={tab} url={url}"),
-        EngineEvent::DevToolsResult { .. } => {}
+        EngineEvent::DevToolsResult { .. } | EngineEvent::DevToolsEvent { .. } => {}
     }
 }
 
