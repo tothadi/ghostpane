@@ -4,7 +4,7 @@ GhostPane: an agent-first web browser in Rust, Chromium embedded via CEF, headle
 user takeover on demand. **Read [README.md](README.md) first**: goals, architecture, roadmap. How each part works
 inside, with its gotchas, is in [docs/](docs/README.md): read the doc for the area you change before you change it.
 
-Status (2026-12-17): 0.4.0 is out (M4 packaging and CI, compare mode, passkeys, tab sizes). macOS arm64 and Linux
+Status (2026-12-22): 0.4.1 is out (M4 packaging and CI, compare mode, passkeys, tab sizes; plugin agents). macOS arm64 and Linux
 x86_64; the README's roadmap has the details. Next: M5 (Windows), after the homelab RAM upgrade.
 
 ## Working with developers
