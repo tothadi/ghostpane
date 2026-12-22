@@ -148,7 +148,9 @@ comes in two variants:
 Install a release (see [Releases](#releases-m4)) or build from source (see [Building](#building)), start the
 background service and connect your agent to it. In Claude Code, the GhostPane plugin does that and adds a skill
 that teaches Claude to use the browser well (snapshots and references, the page's own JSON responses, handoff for
-CAPTCHAs and logins):
+CAPTCHAs and logins). It also has two agents that browse in a context of their own and report only the result:
+`browse` on Haiku (reading a site, getting data out, a simple form, a login or CAPTCHA handoff) and `ui-check` on
+Sonnet (judging a screen against the project's design rules and UI skills such as unslop):
 
 ```sh
 ghostpane service install

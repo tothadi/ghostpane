@@ -10,6 +10,19 @@ keyboard events with human-like timing. Everyone using this machine's GhostPane 
 logins (cookies and storage per profile), but each agent has its own tabs: `tabs` lists only yours, and other
 agents' tabs are off limits.
 
+## Delegating to the plugin's agents
+
+The plugin has two agents that do a browsing job in their own context and send back only the result, so snapshots,
+screenshots and response bodies stay out of yours. When you can delegate (you have the Agent tool), prefer them:
+
+- `ghostpane:browse` (Haiku): read a site, pull data out of a page or its JSON, fill a simple form or search, a login
+  or CAPTCHA through `handoff`. Tell it the URL, what to get or do, and the shape of the answer (fields, a table, a
+  file for large data).
+- `ghostpane:ui-check` (Sonnet): judge a screen of the project's UI against its design rules and UI skills (e.g.
+  unslop), spacing and visual faults. Tell it the URL, the screen or state, the sizes and what changed.
+
+Work in the browser yourself when the task needs your judgement step by step or the user follows along with you.
+
 ## The loop
 
 1. `open` a URL. It returns a tab id, the title and the responses that loaded. Give every action a short `reason`
