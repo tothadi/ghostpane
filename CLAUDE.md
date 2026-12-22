@@ -78,10 +78,12 @@ tab. Next: M5 (Windows), after the homelab RAM upgrade.
   2026-12-07): no Intel build, the cask says `depends_on arch: :arm64`.
 * Claude Code plugin: `.claude-plugin/marketplace.json` (marketplace `ghostpane`) lists `plugins/ghostpane`: its
   `.mcp.json` runs `ghostpane mcp --shared` (tools `mcp__plugin_ghostpane_ghostpane__*`), `skills/browser/SKILL.md`
-  is the usage skill (`ghostpane:browser`). Users get it from the default branch (development), ahead of releases.
+  is the usage skill (`ghostpane:browser`), `agents/` has `browse` (Haiku) and `ui-check` (Sonnet), which preload
+  that skill (plugin agents ignore `hooks`, `mcpServers` and `permissionMode` in their frontmatter). Users get it from
+  the default branch (development), ahead of releases.
   Check with `claude plugin validate ./plugins/ghostpane --strict` and `claude plugin validate ./`; try it with
-  `claude -p ... --plugin-dir ./plugins/ghostpane` and the dev app first on the PATH. Keep the skill in step with
-  the tools (names, parameters, behaviour).
+  `claude -p ... --plugin-dir ./plugins/ghostpane` and the dev app first on the PATH. Keep the skill and agents in step
+  with the tools (names, parameters, behaviour).
 * Releases (`.github/workflows/release.yml`): bump `version` in `Cargo.toml` and in
   `plugins/ghostpane/.claude-plugin/plugin.json` (CI checks they match) on a work branch, merge it to
   development and then development to main (a merge commit, never squash: the branches' histories must stay
