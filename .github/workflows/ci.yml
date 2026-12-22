@@ -66,9 +66,9 @@ jobs:
             echo "app=false" >> "$GITHUB_OUTPUT"
           fi
 
-      # The Rust cache's key comes from Cargo.lock and the Cargo.toml files (Swatinem/rust-cache), and a cache whose
-      # key exists isn't saved again. development's caches, which new branches start from, need a new build only when
-      # a push changes them.
+      # The Rust cache's key comes from Cargo.lock and the Cargo.toml files (Swatinem/rust-cache), without the
+      # workspace's own crate versions, and a cache whose key exists isn't saved again. development's caches, which new
+      # branches start from, need a new build only when a push changes that key: a release's version bump doesn't.
       - name: Did development's dependencies change?
         id: deps
         if: github.ref == 'refs/heads/development'
@@ -76,17 +76,24 @@ jobs:
           BEFORE: ${{ github.event.before }}
         run: |
           before=$(git rev-parse -q --verify 'HEAD^1' || echo "$BEFORE")
-          if [ -z "$before" ] || ! git cat-file -e "$before^{commit}" 2>/dev/null \
-            || ! git diff --quiet "$before" HEAD -- Cargo.lock '*Cargo.toml'; then
-            echo "Dependencies or versions changed: the Linux jobs refresh development's caches."
+          unchanged=false
+          if [ -n "$before" ] && git cat-file -e "$before^{commit}" 2>/dev/null; then
+            # Only an explicit "unchanged" (exit 1) skips the rebuild; a failure counts as changed. (`run` steps use
+            # `bash -e`: the exit code is caught, not left to end the step.)
+            rc=0
+            python3 .github/scripts/deps-changed.py "$before" || rc=$?
+            if [ "$rc" -eq 1 ]; then unchanged=true; fi
+          fi
+          if [ "$unchanged" != true ]; then
+            echo "Dependencies or CEF changed: the Linux jobs refresh development's caches."
             echo "deps=true" >> "$GITHUB_OUTPUT"
           else
             echo "deps=false" >> "$GITHUB_OUTPUT"
           fi
 
-  # A merge of code CI tested already builds nothing, except on development when it changes Cargo.lock or a
-  # Cargo.toml (a version bump, a dependency or CEF update): the Linux jobs then save development's new caches,
-  # which every new branch starts from.
+  # A merge of code CI tested already builds nothing, except on development when it changes the Rust cache's key
+  # (a dependency or CEF update, not a version bump: .github/scripts/deps-changed.py): the Linux jobs then save
+  # development's new caches, which every new branch starts from.
   linux:
     name: Linux x64
     needs: changes

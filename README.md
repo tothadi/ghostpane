@@ -13,17 +13,10 @@ It doesn't remote-control an installed Chrome. It's its own application, written
 what the agent is doing, you open a pane and watch live: which pages it opens, where it clicks, what it types and why.
 You can take over at any moment and hand control back.
 
-> **Status: M4 done, early.** On macOS and Linux (also without a display server) GhostPane runs as an MCP server for
-> agents, over stdio or HTTP: off-screen tabs in persistent profiles, page snapshots with references, trusted
-> human-like input, the page's own JSON responses, isolated-world scripts. A window opens and closes on running
-> sessions without restarting them, and a remote viewer shows the same in any browser: the agent's pointer and
-> clicks, a timeline of its steps, takeover and hand-back, and `handoff` when the agent needs you, with webhook
-> notifications. Runs can be recorded and replayed, and domain rules decide which sites pages may reach. Releases
-> install through Homebrew, a `.deb` or a tarball; a background service shares one browser between agents, each with
-> its own tabs, and a Claude Code plugin connects Claude to it. Compare mode (0.3) drives two builds of a UI side by
-> side and reports what differs after every step. Windows is next (see [Roadmap](#roadmap)).
-> See [examples/sofascore](examples/sofascore/) for an agent run end to end, and
-> [examples/compare](examples/compare/) for an agent comparing two builds after an upgrade.
+> **Status: 0.4, early.** Runs on macOS (Apple Silicon) and Linux (x86_64, also without a display server) and
+> installs through Homebrew, a `.deb` or a tarball. See [Features](#features) for what it does today and the
+> [Roadmap](#roadmap) for what comes next. [examples/sofascore](examples/sofascore/) shows an agent run end to end,
+> [examples/compare](examples/compare/) an agent comparing two builds after an upgrade.
 
 ## Why
 
@@ -38,25 +31,31 @@ Agents that browse today either fetch raw HTML or drive a regular browser throug
 GhostPane starts from the other end: a browser designed around an agent API, with live view and human takeover built
 in.
 
-## Planned features
+## Features
 
-- **Agent API as the native interface.** Compact page snapshots with stable element references, a queryable log of
-  network responses, action results that report what changed (navigation, new requests, DOM changes), waits on
-  conditions, and a reason attached to every action.
-- **Headless by default, visible on demand.** Pages always render off-screen. Opening or closing a window on a running
-  session doesn't restart or reset it.
-- **Live view and takeover.** A native window, or a remote viewer in any browser for headless servers, shows the page
-  with the agent's cursor, clicks, the highlighted target, typed text (secrets masked) and a timeline of actions. The
-  user can pause the agent, act themselves (for example to log in or solve a CAPTCHA) and hand back. Sessions can be
-  recorded and replayed.
-- **JavaScript-heavy sites.** SPAs, lazy loading, infinite scroll, data loaded on click, consent dialogs. Example
-  target: a player's statistics for a given match on sofascore.com, which a plain HTTP fetch can't get.
-- **Bot-protected sites.** Cloudflare (including Turnstile), DataDome, Akamai, PerimeterX and similar should not block
-  normal browsing. When a site insists on a human check, GhostPane hands over to the user instead of trying to defeat
-  it.
-- **MCP built in.** The Model Context Protocol over stdio for local agents (Claude Code and similar) and over HTTP for
-  remote ones. A CLI and a Rust API share the same core.
-- **Cross-platform.** macOS (Apple Silicon), Linux (x64) and Windows (x64, M5) from one codebase.
+- **An agent API over MCP.** Compact page snapshots with references to elements and visible text, actions that
+  report what changed (URL, title, new network responses), the page's own JSON responses in a queryable store,
+  fetches from inside the page, scripts in an isolated world, and waits on text or responses. Every action carries
+  a short reason the user can read. MCP runs over stdio for local agents and over HTTP for remote ones.
+- **A real browser that behaves like a person.** Chromium through CEF, trusted mouse and keyboard input with
+  human-like paths and timing, persistent profiles, and a fingerprint measured against installed Chrome. JavaScript-heavy
+  sites and most bot-protected sites in [the benchmark](bench/README.md) load like they do in Chrome. When a site
+  insists on a human check, GhostPane hands over to the user instead of trying to defeat it.
+- **Headless by default, visible on demand.** Pages always render off-screen. A window opens and closes on running
+  sessions without restarting or resetting them.
+- **Live view and takeover.** The native window, or a remote viewer in any browser for headless servers, shows the
+  page with the agent's pointer, clicks, target and a timeline of its steps. The user can take over at any moment
+  and hand back; `handoff` asks them for a step (a login, a CAPTCHA) and waits, with webhook notifications.
+- **Recording and replay.** Runs can be recorded and replayed with the agent's marks, and exported as video.
+- **Domain rules.** Allow and deny lists, approval for new domains, and a request log.
+- **A shared local service.** One browser in the background (launchd or systemd) that all agents share, each with its
+  own tabs and an idle timeout, and a memory guard for long runs.
+- **Compare mode.** Two builds of a UI as a pair: the same actions in both at once, the differences after every step
+  (pixels, outline, responses, console), a report, and both pages side by side in the window and the viewer.
+- **Passkeys and screen sizes.** A virtual WebAuthn authenticator per profile for testing passkey flows, and a
+  viewport size per tab, e.g. a phone's width.
+- **A Claude Code plugin.** It connects Claude to the service and adds a usage skill and two agents: one that browses
+  on a cheaper model, one that checks a UI against the project's design rules.
 
 ## Background: what gets through bot protection
 
@@ -148,7 +147,9 @@ comes in two variants:
 Install a release (see [Releases](#releases-m4)) or build from source (see [Building](#building)), start the
 background service and connect your agent to it. In Claude Code, the GhostPane plugin does that and adds a skill
 that teaches Claude to use the browser well (snapshots and references, the page's own JSON responses, handoff for
-CAPTCHAs and logins):
+CAPTCHAs and logins). It also has two agents that browse in a context of their own and report only the result:
+`browse` on Haiku (reading a site, getting data out, a simple form, a login or CAPTCHA handoff) and `ui-check` on
+Sonnet (judging a screen against the project's design rules and UI skills such as unslop):
 
 ```sh
 ghostpane service install
@@ -338,11 +339,12 @@ Planned: a one-shot `fetch` with extraction.
 | **M5** Windows | The port (CEF start-up, the app folder, display information, the window and takeover), a package with `ghostpane.exe`, and CI on Windows x64. Waits for a Windows test machine. |
 | **M6** Own apt repository | A signed apt repository, so `apt upgrade` brings new versions. |
 | **M7** Codecs build | Patches for a custom CEF with proprietary codecs (Google Chrome client-hint brands, media permissions that prompt instead of deny), a `codecs` build switch in GhostPane, a local build and test against installed Chrome (fingerprint, H.264/AAC playback), and tested build instructions. Never released (codec patent licensing); a Linux build needs a machine with 16 GB or more of RAM. |
+| **Later** | Secrets masked in the live view, the timeline and recordings; DOM changes in action results; a Rust API on the same core as the MCP server and the CLI. |
 
 ## Building
 
 GhostPane builds on macOS (Apple Silicon) and Linux (x86_64); Windows comes with M5. Both platforms are built and
-tested on every change.
+tested on every change. How each part works inside, for contributors, is in [docs/](docs/README.md).
 
 You need:
 
